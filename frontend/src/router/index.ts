@@ -105,10 +105,13 @@ router.beforeEach(async (to) => {
   }
 
   if (profileCheckedFor !== userStore.token) {
+    const requestedToken = userStore.token
     try {
       const user = await authAPI.getUserInfo()
-      userStore.updateProfile(user)
-      profileCheckedFor = userStore.token
+      if (userStore.token === requestedToken) {
+        userStore.updateProfile(user)
+        profileCheckedFor = requestedToken
+      }
     } catch {
       // 401 时 http.ts 已经清掉凭证并整页跳转到登录页；
       // 断网或服务端 500 时保留会话，继续用本地缓存的资料，下次导航再校验

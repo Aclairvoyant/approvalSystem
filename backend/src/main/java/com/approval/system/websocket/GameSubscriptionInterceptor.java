@@ -1,6 +1,7 @@
 package com.approval.system.websocket;
 
 import com.approval.system.service.IGobangService;
+import com.approval.system.service.IGameService;
 import com.approval.system.service.IMahjongService;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
@@ -18,20 +19,18 @@ import java.util.Map;
  * <ul>
  *   <li>CONNECT：把握手时放进 session 的 userId 绑定成连接的 Principal，
  *       这样服务端可以用 convertAndSendToUser 只发给这个用户（麻将手牌走这条路）；</li>
- *   <li>SUBSCRIBE：五子棋房间只允许参与者订阅；麻将的房间 topic 和个人队列只允许坐在这桌的人订阅，
- *       其他带 mahjong 的地址（比如直接订阅解析后的 /queue/mahjong/x-userXXX）一律拒绝。</li>
+ *   <li>SUBSCRIBE：只允许参与者订阅房间主题或本人的麻将队列。</li>
+ *   <li>SEND：只允许参与者向房间业务处理器发送指令，不允许向代理广播。</li>
  * </ul>
  */
 public class GameSubscriptionInterceptor implements ChannelInterceptor {
 
-    private static final String GOBANG_TOPIC_PREFIX = "/topic/gobang/";
-    private static final String MAHJONG_TOPIC_PREFIX = "/topic/mahjong/";
-    private static final String MAHJONG_USER_QUEUE_PREFIX = "/user/queue/mahjong/";
-
+    private final IGameService gameService;
     private final IGobangService gobangService;
     private final IMahjongService mahjongService;
 
-    public GameSubscriptionInterceptor(IGobangService gobangService, IMahjongService mahjongService) {
+    public GameSubscriptionInterceptor(IGameService gameService, IGobangService gobangService, IMahjongService mahjongService) {
+        this.gameService = gameService;
         this.gobangService = gobangService;
         this.mahjongService = mahjongService;
     }
@@ -45,8 +44,9 @@ public class GameSubscriptionInterceptor implements ChannelInterceptor {
         if (StompCommand.CONNECT.equals(accessor.getCommand())) {
             bindUser(accessor);
         } else if (StompCommand.SUBSCRIBE.equals(accessor.getCommand())) {
-            validateGobangSubscription(accessor);
-            validateMahjongSubscription(accessor);
+            validateDestination(accessor, false);
+        } else if (StompCommand.SEND.equals(accessor.getCommand())) {
+            validateDestination(accessor, true);
         }
         return message;
     }
@@ -58,33 +58,25 @@ public class GameSubscriptionInterceptor implements ChannelInterceptor {
         }
     }
 
-    private void validateGobangSubscription(StompHeaderAccessor accessor) {
-        String destination = accessor.getDestination();
-        if (destination == null || !destination.startsWith(GOBANG_TOPIC_PREFIX)) {
-            return;
-        }
-        Long gameId = parseGameId(destination.substring(GOBANG_TOPIC_PREFIX.length()));
+    private void validateDestination(StompHeaderAccessor accessor, boolean sending) {
+        String dest = accessor.getDestination();
         Long userId = getUserId(accessor.getSessionAttributes());
-        if (gameId == null || userId == null || !gobangService.validateGamePlayer(gameId, userId)) {
-            throw new AccessDeniedException("没有权限订阅该五子棋房间");
+        String[] parts = dest == null ? new String[0] : dest.split("/", -1);
+        boolean topic = !sending && parts.length == 4 && "topic".equals(parts[1]);
+        boolean queue = !sending && parts.length == 5 && "user".equals(parts[1])
+                && "queue".equals(parts[2]) && "mahjong".equals(parts[3]);
+        boolean app = sending && parts.length >= 5 && "app".equals(parts[1]);
+        if (userId != null && (topic || queue || app) && parts[0].isEmpty()) {
+            int index = queue ? 3 : 2;
+            Long gameId = parseGameId(parts[index + 1]);
+            if (gameId != null && switch (parts[index]) {
+                case "game" -> gameService.validateGamePlayer(gameId, userId);
+                case "gobang" -> gobangService.validateGamePlayer(gameId, userId);
+                case "mahjong" -> mahjongService.isSeated(gameId, userId);
+                default -> false;
+            }) return;
         }
-    }
-
-    private void validateMahjongSubscription(StompHeaderAccessor accessor) {
-        String destination = accessor.getDestination();
-        if (destination == null || !destination.contains("mahjong")) {
-            return;
-        }
-        Long gameId = null;
-        if (destination.startsWith(MAHJONG_TOPIC_PREFIX)) {
-            gameId = parseGameId(destination.substring(MAHJONG_TOPIC_PREFIX.length()));
-        } else if (destination.startsWith(MAHJONG_USER_QUEUE_PREFIX)) {
-            gameId = parseGameId(destination.substring(MAHJONG_USER_QUEUE_PREFIX.length()));
-        }
-        Long userId = getUserId(accessor.getSessionAttributes());
-        if (gameId == null || userId == null || !mahjongService.isSeated(gameId, userId)) {
-            throw new AccessDeniedException("没有权限订阅该麻将房间");
-        }
+        throw new AccessDeniedException("无权访问该消息目的地");
     }
 
     private static Long parseGameId(String value) {

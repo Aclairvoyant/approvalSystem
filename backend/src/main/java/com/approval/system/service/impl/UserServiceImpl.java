@@ -7,6 +7,7 @@ import com.approval.system.entity.User;
 import com.approval.system.mapper.UserMapper;
 import com.approval.system.service.IUserService;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.extern.slf4j.Slf4j;
@@ -15,6 +16,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import java.time.LocalDateTime;
+import java.util.Objects;
+import org.springframework.dao.DuplicateKeyException;
 
 @Slf4j
 @Service
@@ -37,6 +40,10 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             throw BusinessException.conflict("手机号已被注册");
         }
 
+        email = normalizeEmail(email);
+        if (getUserByEmail(email) != null) {
+            throw BusinessException.conflict("该邮箱已被使用");
+        }
         User user = User.builder()
                 .username(username)
                 .phone(phone)
@@ -48,7 +55,11 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
                 .updatedAt(LocalDateTime.now())
                 .build();
 
-        this.save(user);
+        try {
+            this.save(user);
+        } catch (DuplicateKeyException e) {
+            throw BusinessException.conflict("用户名、手机号或邮箱已被使用");
+        }
         return user;
     }
 
@@ -113,12 +124,9 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             throw BusinessException.notFound("用户不存在");
         }
 
-        user.setRealName(realName);
-        user.setEmail(email);
-        user.setAvatar(avatar);
-        user.setUpdatedAt(LocalDateTime.now());
-
-        return this.updateById(user);
+        checkProfileEmail(user, email);
+        return updateById(User.builder().id(id).realName(realName).avatar(avatar)
+                .updatedAt(LocalDateTime.now()).build());
     }
 
     @Override
@@ -128,24 +136,20 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             throw BusinessException.notFound("用户不存在");
         }
 
+        checkProfileEmail(user, request.getEmail());
         // 检查手机号是否被其他用户使用
         if (request.getPhone() != null && !request.getPhone().equals(user.getPhone())) {
             User existingPhone = findByPhone(request.getPhone());
             if (existingPhone != null && !existingPhone.getId().equals(id)) {
                 throw BusinessException.conflict("手机号已被其他用户使用");
             }
-            user.setPhone(request.getPhone());
         }
-
-        if (request.getRealName() != null) {
-            user.setRealName(request.getRealName());
+        try {
+            return updateById(User.builder().id(id).realName(request.getRealName()).phone(request.getPhone())
+                    .updatedAt(LocalDateTime.now()).build());
+        } catch (DuplicateKeyException e) {
+            throw BusinessException.conflict("手机号已被其他用户使用");
         }
-        if (request.getEmail() != null) {
-            user.setEmail(request.getEmail());
-        }
-
-        user.setUpdatedAt(LocalDateTime.now());
-        return this.updateById(user);
     }
 
     @Override
@@ -163,9 +167,8 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             throw BusinessException.badRequest("新密码长度至少6位");
         }
 
-        user.setPassword(passwordEncoder.encode(newPassword));
-        user.setUpdatedAt(LocalDateTime.now());
-        return this.updateById(user);
+        return update(new LambdaUpdateWrapper<User>().eq(User::getId, id).eq(User::getPassword, user.getPassword())
+                .set(User::getPassword, passwordEncoder.encode(newPassword)).set(User::getUpdatedAt, LocalDateTime.now()));
     }
 
     @Override
@@ -175,9 +178,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             throw BusinessException.notFound("用户不存在");
         }
 
-        user.setAvatar(avatarUrl);
-        user.setUpdatedAt(LocalDateTime.now());
-        return this.updateById(user);
+        return updateById(User.builder().id(id).avatar(avatarUrl).updatedAt(LocalDateTime.now()).build());
     }
 
     @Override
@@ -212,8 +213,20 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             throw BusinessException.conflict("该邮箱已被使用");
         }
 
-        user.setEmail(email);
-        user.setUpdatedAt(LocalDateTime.now());
-        return this.updateById(user);
+        try {
+            return updateById(User.builder().id(id).email(email).updatedAt(LocalDateTime.now()).build());
+        } catch (DuplicateKeyException e) {
+            throw BusinessException.conflict("该邮箱已被使用");
+        }
+    }
+
+    private static String normalizeEmail(String email) {
+        return email == null || email.isBlank() ? null : email;
+    }
+
+    private static void checkProfileEmail(User user, String requested) {
+        if (requested != null && !Objects.equals(normalizeEmail(requested), normalizeEmail(user.getEmail()))) {
+            throw BusinessException.badRequest("请通过修改邮箱功能验证密码和新邮箱");
+        }
     }
 }

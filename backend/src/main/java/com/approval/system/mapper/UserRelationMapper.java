@@ -6,4 +6,6 @@ import org.apache.ibatis.annotations.Mapper;
 
 @Mapper
 public interface UserRelationMapper extends BaseMapper<UserRelation> {
+    @org.apache.ibatis.annotations.Select("SELECT id FROM users WHERE id = #{id} FOR UPDATE")
+    Long lockMember(Long id);
 }

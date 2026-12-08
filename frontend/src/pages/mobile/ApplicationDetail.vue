@@ -11,6 +11,9 @@
     </van-empty>
 
     <div v-else class="m-page">
+      <div v-if="loadError" class="m-note" role="status">
+        {{ loadError }} <van-button size="mini" plain @click="fetchAll">重新加载</van-button>
+      </div>
       <!-- 概要 -->
       <section class="m-card m-card--pad">
         <div class="summary-head">
@@ -44,7 +47,7 @@
         <div v-for="att in applicationAudio" :key="att.attachmentId || att.fileUrl" class="audio-row">
           <audio :src="att.fileUrl" controls preload="none"></audio>
         </div>
-        <p v-if="applicationAudio.length === 0" class="muted">音频还没有上传完成</p>
+        <p v-if="applicationAudio.length === 0 && sectionStatus.applicationAttachments === 'ready'" class="muted">音频还没有上传完成</p>
 
         <div v-if="voiceTranscript" class="transcript">
           <div class="transcript-label">转写文字</div>
@@ -65,13 +68,15 @@
       </section>
 
       <!-- 附件 -->
-      <section v-if="applicationImages.length || applicationFiles.length" class="m-card m-card--pad">
+      <section v-if="sectionStatus.applicationAttachments !== 'ready' || applicationImages.length || applicationFiles.length" class="m-card m-card--pad">
         <h2 class="m-section-title">申请附件</h2>
+        <SectionLoadStatus :state="sectionStatus.applicationAttachments" label="申请附件" @retry="loadApplicationAttachments" />
         <AttachmentList :images="applicationImages" :files="applicationFiles" />
       </section>
 
-      <section v-if="approvalImages.length || approvalFiles.length || approvalAudio.length" class="m-card m-card--pad">
+      <section v-if="sectionStatus.approvalAttachments !== 'ready' || approvalImages.length || approvalFiles.length || approvalAudio.length" class="m-card m-card--pad">
         <h2 class="m-section-title">审批附件</h2>
+        <SectionLoadStatus :state="sectionStatus.approvalAttachments" label="审批附件" @retry="loadApprovalAttachments" />
         <div v-for="att in approvalAudio" :key="att.attachmentId || att.fileUrl" class="audio-row">
           <audio :src="att.fileUrl" controls preload="none"></audio>
         </div>
@@ -100,12 +105,15 @@
       </section>
 
       <!-- 审批人：审批操作 -->
-      <ApprovalActionPanel v-if="canApprove" :application-id="applicationId" @done="fetchAll" />
+      <ApprovalActionPanel v-if="canApprove && !loadError" :application-id="applicationId" @done="fetchAll" />
 
       <!-- 处理记录与评论 -->
       <section class="m-card m-card--pad">
         <h2 class="m-section-title timeline-title">处理记录</h2>
+        <SectionLoadStatus :state="sectionStatus.logs" label="处理记录" @retry="loadLogs" />
+        <SectionLoadStatus :state="sectionStatus.comments" label="评论" @retry="refreshComments" />
         <ApplicationTimeline
+          v-if="operationLogs.length || comments.length || (sectionStatus.logs === 'ready' && sectionStatus.comments === 'ready')"
           :logs="operationLogs"
           :comments="comments"
           :current-user-id="userStore.userId"
@@ -125,7 +133,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
 import { useUserStore } from '@/store/modules/user'
@@ -141,6 +149,7 @@ import {
 } from '@/services/api'
 import { formatDateTime } from '@/utils/format'
 import { AppType, ApplicationStatus } from '@/utils/status'
+import SectionLoadStatus from '@/components/application/SectionLoadStatus.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import AttachmentList from '@/components/application/AttachmentList.vue'
 import ApplicationTimeline from '@/components/application/ApplicationTimeline.vue'
@@ -193,6 +202,32 @@ function goBack(): void {
   }
 }
 
+type Section = 'logs' | 'comments' | 'applicationAttachments' | 'approvalAttachments'
+const sectionStatus = reactive<Record<Section, 'ready' | 'loading' | 'error'>>({
+  logs: 'loading', comments: 'loading', applicationAttachments: 'loading', approvalAttachments: 'loading',
+})
+
+function sectionLoader<T>(key: Section, data: Ref<T[]>, fetch: (id: number) => Promise<T[]>) {
+  let request = 0
+  return async () => {
+    const current = ++request
+    sectionStatus[key] = 'loading'
+    try {
+      const result = await fetch(applicationId)
+      if (request !== current) return
+      data.value = result || []
+      sectionStatus[key] = 'ready'
+    } catch {
+      if (request === current) sectionStatus[key] = 'error'
+    }
+  }
+}
+
+const loadLogs = sectionLoader('logs', operationLogs, logAPI.getApplicationTimeline)
+const refreshComments = sectionLoader('comments', comments, commentAPI.getApplicationComments)
+const loadApplicationAttachments = sectionLoader('applicationAttachments', applicationAttachments, attachmentAPI.getApplicationAttachments)
+const loadApprovalAttachments = sectionLoader('approvalAttachments', approvalAttachments, attachmentAPI.getApprovalAttachments)
+
 async function fetchAll(): Promise<void> {
   if (!Number.isFinite(applicationId)) {
     loading.value = false
@@ -212,26 +247,8 @@ async function fetchAll(): Promise<void> {
     return
   }
 
-  // 详情能打开时，其余几块各自失败只影响各自区域
-  const [logs, commentList, appAtts, approvalAtts] = await Promise.allSettled([
-    logAPI.getApplicationTimeline(applicationId),
-    commentAPI.getApplicationComments(applicationId),
-    attachmentAPI.getApplicationAttachments(applicationId),
-    attachmentAPI.getApprovalAttachments(applicationId),
-  ])
-  if (logs.status === 'fulfilled') operationLogs.value = logs.value || []
-  if (commentList.status === 'fulfilled') comments.value = commentList.value || []
-  if (appAtts.status === 'fulfilled') applicationAttachments.value = appAtts.value || []
-  if (approvalAtts.status === 'fulfilled') approvalAttachments.value = approvalAtts.value || []
   loading.value = false
-}
-
-async function refreshComments(): Promise<void> {
-  try {
-    comments.value = await commentAPI.getApplicationComments(applicationId) || []
-  } catch (error: any) {
-    showFailToast(error.message || '评论加载失败')
-  }
+  await Promise.all([loadLogs(), refreshComments(), loadApplicationAttachments(), loadApprovalAttachments()])
 }
 
 function onCommentPosted(): void {

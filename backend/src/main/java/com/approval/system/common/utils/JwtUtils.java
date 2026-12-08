@@ -8,6 +8,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import javax.crypto.SecretKey;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
@@ -16,15 +18,18 @@ import java.util.Map;
 @Component
 public class JwtUtils {
 
-    @Value("${jwt.secret}")
-    private String secret;
+    private final SecretKey signingKey;
+    private final long expiration;
 
-    @Value("${jwt.expiration}")
-    private long expiration;
-
-    private SecretKey getSigningKey() {
-        byte[] decodedKey = secret.getBytes();
-        return Keys.hmacShaKeyFor(decodedKey);
+    public JwtUtils(@Value("${jwt.secret:}") String secret, @Value("${jwt.expiration:86400000}") long expiration) {
+        String normalized = secret.trim().toLowerCase(Locale.ROOT);
+        if (normalized.isBlank() || secret.getBytes(StandardCharsets.UTF_8).length < 32
+                || normalized.startsWith("your-") || normalized.contains("change-me")
+                || normalized.contains("change-in-production") || normalized.contains("example")) {
+            throw new IllegalStateException("请配置独立随机的 JWT_SECRET（至少 32 字节），不能使用示例密钥");
+        }
+        this.signingKey = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+        this.expiration = expiration;
     }
 
     /**
@@ -49,7 +54,7 @@ public class JwtUtils {
                 .subject(subject)
                 .issuedAt(now)
                 .expiration(expiryDate)
-                .signWith(getSigningKey())
+                .signWith(signingKey)
                 .compact();
     }
 
@@ -58,14 +63,8 @@ public class JwtUtils {
      */
     public Claims getClaimsFromToken(String token) {
         try {
-//            return Jwts.parserBuilder()
-//                    .verifyingKey(getSigningKey())
-//                    .build()
-//                    .parseClaimsJws(token)
-//                    .getBody();
-
             return Jwts.parser()
-                    .verifyWith(getSigningKey())
+                    .verifyWith(signingKey)
                     .build()
                     .parseSignedClaims(token)
                     .getPayload();

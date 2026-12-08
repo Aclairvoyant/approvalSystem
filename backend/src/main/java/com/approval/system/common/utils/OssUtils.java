@@ -28,6 +28,12 @@ public class OssUtils {
      * OSS 调用失败时记录原始异常，只向上抛出通用提示。
      */
     public String uploadFile(MultipartFile file) {
+        return uploadObject(file).url();
+    }
+
+    public record StoredObject(String key, String url) {}
+
+    public StoredObject uploadObject(MultipartFile file) {
         Long maxFileSize = ossProperties.getMaxFileSize();
         if (maxFileSize != null && maxFileSize > 0 && file.getSize() > maxFileSize) {
             throw BusinessException.badRequest("文件大小超过限制");
@@ -47,6 +53,10 @@ public class OssUtils {
     }
 
     public String uploadBytes(byte[] data, String originalFilename, String contentType) {
+        return uploadObject(data, originalFilename, contentType).url();
+    }
+
+    public StoredObject uploadObject(byte[] data, String originalFilename, String contentType) {
         if (data == null || data.length == 0) {
             throw BusinessException.badRequest("文件内容不能为空");
         }
@@ -66,7 +76,7 @@ public class OssUtils {
         }
     }
 
-    private String putObject(String ossKey, InputStream inputStream) {
+    private StoredObject putObject(String ossKey, InputStream inputStream) {
         OSS ossClient = new OSSClientBuilder().build(
                 ossProperties.getEndpoint(),
                 ossProperties.getAccessKeyId(),
@@ -76,7 +86,7 @@ public class OssUtils {
             ossClient.putObject(new PutObjectRequest(ossProperties.getBucketName(), ossKey, inputStream));
             String fileUrl = ossProperties.getBucketUrl() + "/" + ossKey;
             log.info("文件上传成功，OSS键: {}, URL: {}", ossKey, fileUrl);
-            return fileUrl;
+            return new StoredObject(ossKey, fileUrl);
         } finally {
             ossClient.shutdown();
         }
@@ -122,7 +132,35 @@ public class OssUtils {
             }
         } catch (Exception e) {
             log.error("文件删除失败，OSS键: {}", ossKey, e);
+            throw new BusinessException(BusinessException.SERVICE_UNAVAILABLE, "删除文件失败，请稍后重试", e);
         }
+    }
+
+    /** 旧附件没有保存对象键；仅识别本桶的附件路径。 */
+    public String attachmentKey(String savedKey, String url) {
+        if (savedKey != null && !savedKey.isBlank()) {
+            return savedKey;
+        }
+        String bucket = ossProperties.getBucketUrl();
+        if (bucket != null && !bucket.isBlank() && url != null && url.startsWith(bucket + "/")) {
+            String key = url.substring(bucket.length() + 1);
+            if (key.startsWith("approvals/")) {
+                return key;
+            }
+        }
+        throw BusinessException.conflict("附件没有可识别的存储位置，未删除记录");
+    }
+
+    public void cleanupOnRollback(StoredObject object) {
+        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                new org.springframework.transaction.support.TransactionSynchronization() {
+                    @Override
+                    public void afterCompletion(int status) {
+                        if (status == STATUS_ROLLED_BACK) {
+                            deleteFile(object.key());
+                        }
+                    }
+                });
     }
 
     /**

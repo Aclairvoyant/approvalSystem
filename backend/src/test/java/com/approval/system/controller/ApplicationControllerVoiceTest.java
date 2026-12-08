@@ -80,7 +80,7 @@ class ApplicationControllerVoiceTest {
                 .build();
 
         when(userRelationService.isRelated(10L, 20L)).thenReturn(true);
-        when(applicationService.createVoiceApplicationDraft(10L, 20L)).thenReturn(saved);
+        when(applicationService.submitVoiceDraft(10L, 20L, audio)).thenReturn(saved);
 
         mockMvc.perform(multipart("/api/applications/voice")
                         .file(audio)
@@ -91,9 +91,7 @@ class ApplicationControllerVoiceTest {
                 .andExpect(jsonPath("$.data.appType").value(2))
                 .andExpect(jsonPath("$.data.title").value("语音申请"));
 
-        verify(applicationService).validateVoiceApplicationAudioUpload(eq(99L), eq(10L), any(MultipartFile.class));
-        verify(applicationService).processVoiceApplicationAudioAsync(
-                eq(99L), eq(10L), any(byte[].class), eq("voice.wav"), eq("audio/wav"), eq(4L));
+        verify(applicationService).submitVoiceDraft(10L, 20L, audio);
     }
 
     @Test
@@ -111,7 +109,7 @@ class ApplicationControllerVoiceTest {
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message").value("只有互为对象的用户才能创建申请"));
 
-        verify(applicationService, never()).createVoiceApplicationDraft(anyLong(), anyLong());
+        verify(applicationService, never()).submitVoiceDraft(anyLong(), anyLong(), any());
     }
 
     @Test

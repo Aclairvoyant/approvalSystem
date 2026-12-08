@@ -23,15 +23,18 @@ public class ApprovalAttachmentServiceImpl extends ServiceImpl<ApprovalAttachmen
     private OssUtils ossUtils;
 
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public ApprovalAttachment uploadApprovalAttachment(Long applicationId, Long operatorId, MultipartFile file) {
         return uploadApprovalAttachment(applicationId, operatorId, null, file);
     }
 
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public ApprovalAttachment uploadApprovalAttachment(Long applicationId, Long operatorId, Long operationLogId, MultipartFile file) {
         try {
             // 上传文件到OSS
-            String fileUrl = ossUtils.uploadFile(file);
+            OssUtils.StoredObject object = ossUtils.uploadObject(file);
+            ossUtils.cleanupOnRollback(object);
 
             // 保存附件记录
             ApprovalAttachment attachment = ApprovalAttachment.builder()
@@ -39,13 +42,16 @@ public class ApprovalAttachmentServiceImpl extends ServiceImpl<ApprovalAttachmen
                     .operationLogId(operationLogId)
                     .operatorId(operatorId)
                     .fileName(file.getOriginalFilename())
-                    .fileUrl(fileUrl)
+                    .ossKey(object.key())
+                    .fileUrl(object.url())
                     .fileType(file.getContentType())
                     .fileSize(file.getSize())
                     .createdAt(LocalDateTime.now())
                     .build();
 
-            this.save(attachment);
+            if (!this.save(attachment)) {
+                throw new BusinessException(BusinessException.SERVICE_UNAVAILABLE, "保存附件失败");
+            }
             return attachment;
         } catch (BusinessException e) {
             throw e;
@@ -67,8 +73,7 @@ public class ApprovalAttachmentServiceImpl extends ServiceImpl<ApprovalAttachmen
     public void deleteAttachment(Long attachmentId) {
         ApprovalAttachment attachment = this.getById(attachmentId);
         if (attachment != null) {
-            // 从OSS删除文件
-            // ossUtils.deleteFile(attachment.getOssKey());
+            ossUtils.deleteFile(ossUtils.attachmentKey(attachment.getOssKey(), attachment.getFileUrl()));
             this.removeById(attachmentId);
         }
     }

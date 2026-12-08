@@ -93,7 +93,7 @@ public class MahjongGame {
     @TableField("started_at")
     private LocalDateTime startedAt;
 
-    @TableField("ended_at")
+    @TableField(value = "ended_at", updateStrategy = FieldStrategy.ALWAYS)
     private LocalDateTime endedAt;
 
     @TableField("updated_at")

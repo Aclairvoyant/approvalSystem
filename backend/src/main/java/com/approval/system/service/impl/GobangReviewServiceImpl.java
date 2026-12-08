@@ -1,7 +1,7 @@
 package com.approval.system.service.impl;
 
 import com.approval.system.common.exception.BusinessException;
-import com.approval.system.config.MiMoConfig;
+import com.approval.system.dto.EffectiveVoiceModelSettings;
 import com.approval.system.dto.GobangAiMoveInsight;
 import com.approval.system.dto.GobangAiPoint;
 import com.approval.system.dto.GobangAiReviewResponse;
@@ -13,9 +13,13 @@ import com.approval.system.mapper.GobangGameMapper;
 import com.approval.system.mapper.GobangMoveMapper;
 import com.approval.system.service.IGobangEngine;
 import com.approval.system.service.IGobangReviewService;
+import com.approval.system.service.ISystemSettingService;
+import com.approval.system.service.ai.AiEndpoint;
+import com.approval.system.service.ai.AiModelClient;
+import com.approval.system.service.ai.ChatApiFormat;
+import com.approval.system.service.ai.ChatPrompt;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -23,13 +27,8 @@ import lombok.EqualsAndHashCode;
 import lombok.NoArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
-import org.springframework.web.client.RestTemplate;
 
 import java.time.LocalDateTime;
 import java.util.*;
@@ -40,7 +39,8 @@ public class GobangReviewServiceImpl implements IGobangReviewService {
 
     private static final String MOVE_PLACE_STONE = "PLACE_STONE";
     private static final String SOURCE_HEURISTIC = "heuristic";
-    private static final String SOURCE_MIMO = "mimo";
+    /** 大模型生成的复盘。历史数据里的 "mimo" 也按大模型复盘处理 */
+    private static final String SOURCE_AI = "ai";
     private static final int STRONG_BETTER_THRESHOLD = 180;
 
     @Autowired
@@ -56,10 +56,10 @@ public class GobangReviewServiceImpl implements IGobangReviewService {
     private IGobangEngine gobangEngine;
 
     @Autowired
-    private MiMoConfig miMoConfig;
+    private ISystemSettingService systemSettingService;
 
     @Autowired
-    private RestTemplate restTemplate;
+    private AiModelClient aiModelClient;
 
     @Autowired
     private ObjectMapper objectMapper;
@@ -69,24 +69,25 @@ public class GobangReviewServiceImpl implements IGobangReviewService {
         ensureAuthorizedGame(gameId, userId);
 
         GobangAiReviewResponse savedReview = readSavedReview(gameId);
-        boolean canUseMiMo = canUseMiMo();
-        if (savedReview != null && (isMiMoReview(savedReview) || !canUseMiMo)) {
+        EffectiveVoiceModelSettings modelSettings = systemSettingService.getEffectiveVoiceModelSettings();
+        boolean canUseAi = canUseAi(modelSettings);
+        if (savedReview != null && (isAiReview(savedReview) || !canUseAi)) {
             return savedReview;
         }
 
         List<GobangMove> moves = getOrderedMoves(gameId);
         GobangAiReviewResponse fallback = buildHeuristicReview(gameId, moves);
-        if (!canUseMiMo) {
+        if (!canUseAi) {
             saveReview(gameId, fallback);
             return fallback;
         }
 
         try {
-            GobangAiReviewResponse response = requestMiMoReview(gameId, moves, fallback);
+            GobangAiReviewResponse response = requestAiReview(gameId, moves, fallback, modelSettings);
             saveReview(gameId, response);
             return response;
         } catch (Exception e) {
-            log.warn("MiMo 五子棋复盘失败，降级使用本地启发式复盘: gameId={}", gameId, e);
+            log.warn("AI 五子棋复盘失败，降级使用本地启发式复盘: gameId={}", gameId, e);
             saveReview(gameId, fallback);
             return fallback;
         }
@@ -392,35 +393,35 @@ public class GobangReviewServiceImpl implements IGobangReviewService {
                 .build();
     }
 
-    private boolean canUseMiMo() {
-        return Boolean.TRUE.equals(miMoConfig.getEnabled())
-                && StringUtils.hasText(miMoConfig.getBaseUrl())
-                && StringUtils.hasText(miMoConfig.getApiKey())
-                && !"your-mimo-api-key".equals(miMoConfig.getApiKey());
+    /**
+     * 复盘使用后台"AI 模型"里的 Chat 配置；未启用或缺少配置时用本地启发式复盘
+     */
+    private boolean canUseAi(EffectiveVoiceModelSettings settings) {
+        AiEndpoint endpoint = AiEndpoint.chatOf(settings);
+        return Boolean.TRUE.equals(settings.getEnabled())
+                && StringUtils.hasText(endpoint.baseUrl())
+                && StringUtils.hasText(endpoint.model())
+                && endpoint.hasUsableApiKey();
     }
 
-    private boolean isMiMoReview(GobangAiReviewResponse response) {
-        return response != null && SOURCE_MIMO.equalsIgnoreCase(response.getSource());
+    private boolean isAiReview(GobangAiReviewResponse response) {
+        return response != null
+                && StringUtils.hasText(response.getSource())
+                && !SOURCE_HEURISTIC.equalsIgnoreCase(response.getSource());
     }
 
-    private GobangAiReviewResponse requestMiMoReview(Long gameId, List<GobangMove> moves, GobangAiReviewResponse fallback) throws JsonProcessingException {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("model", miMoConfig.getChatModel());
-        body.put("temperature", 0.15);
-        body.put("messages", List.of(
-                Map.of("role", "system", "content", buildSystemPrompt()),
-                Map.of("role", "user", "content", buildUserPrompt(gameId, moves, fallback))
-        ));
-
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.set("api-key", miMoConfig.getApiKey());
-
-        String url = miMoConfig.getBaseUrl() + "/chat/completions";
-        ResponseEntity<String> response = restTemplate.postForEntity(url, new HttpEntity<>(body, headers), String.class);
-        String content = extractMessageContent(response.getBody());
+    private GobangAiReviewResponse requestAiReview(Long gameId, List<GobangMove> moves, GobangAiReviewResponse fallback,
+                                                   EffectiveVoiceModelSettings settings) throws JsonProcessingException {
+        String content = aiModelClient.chat(
+                ChatApiFormat.fromCodeOrDefault(settings.getChatFormat()),
+                AiEndpoint.chatOf(settings),
+                new ChatPrompt(buildSystemPrompt(), buildUserPrompt(gameId, moves, fallback), 0.15),
+                "五子棋复盘");
+        if (!StringUtils.hasText(content)) {
+            throw new IllegalStateException("AI 复盘响应为空");
+        }
         GobangAiReviewResponse parsed = objectMapper.readValue(stripCodeFence(content), GobangAiReviewResponse.class);
-        return normalizeMiMoReview(gameId, parsed, fallback);
+        return normalizeAiReview(gameId, parsed, fallback);
     }
 
     private String buildSystemPrompt() {
@@ -456,32 +457,12 @@ public class GobangReviewServiceImpl implements IGobangReviewService {
                 + "请给出适合回放逐步展示的完整 JSON，文字要短、狠、准。";
     }
 
-    private String extractMessageContent(String responseBody) throws JsonProcessingException {
-        if (!StringUtils.hasText(responseBody)) {
-            throw new IllegalStateException("MiMo 复盘响应为空");
-        }
-        Map<String, Object> response = objectMapper.readValue(responseBody, new TypeReference<Map<String, Object>>() {});
-        Object choicesValue = response.get("choices");
-        if (!(choicesValue instanceof List<?> choices) || choices.isEmpty() || !(choices.get(0) instanceof Map<?, ?> choice)) {
-            throw new IllegalStateException("MiMo 复盘响应缺少 choices");
-        }
-        Object messageValue = choice.get("message");
-        if (!(messageValue instanceof Map<?, ?> message)) {
-            throw new IllegalStateException("MiMo 复盘响应缺少 message");
-        }
-        Object contentValue = message.get("content");
-        if (!(contentValue instanceof String content) || !StringUtils.hasText(content)) {
-            throw new IllegalStateException("MiMo 复盘响应缺少 content");
-        }
-        return content;
-    }
-
-    private GobangAiReviewResponse normalizeMiMoReview(Long gameId, GobangAiReviewResponse parsed, GobangAiReviewResponse fallback) {
+    private GobangAiReviewResponse normalizeAiReview(Long gameId, GobangAiReviewResponse parsed, GobangAiReviewResponse fallback) {
         if (parsed == null || parsed.getInsights() == null || parsed.getInsights().isEmpty()) {
             return fallback;
         }
         parsed.setGameId(gameId);
-        parsed.setSource(SOURCE_MIMO);
+        parsed.setSource(SOURCE_AI);
         parsed.setGeneratedAt(LocalDateTime.now());
         if (!StringUtils.hasText(parsed.getOverview())) {
             parsed.setOverview(fallback.getOverview());
@@ -731,12 +712,12 @@ public class GobangReviewServiceImpl implements IGobangReviewService {
         this.gobangEngine = gobangEngine;
     }
 
-    public void setMiMoConfig(MiMoConfig miMoConfig) {
-        this.miMoConfig = miMoConfig;
+    public void setSystemSettingService(ISystemSettingService systemSettingService) {
+        this.systemSettingService = systemSettingService;
     }
 
-    public void setRestTemplate(RestTemplate restTemplate) {
-        this.restTemplate = restTemplate;
+    public void setAiModelClient(AiModelClient aiModelClient) {
+        this.aiModelClient = aiModelClient;
     }
 
     public void setObjectMapper(ObjectMapper objectMapper) {

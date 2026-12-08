@@ -9,7 +9,6 @@ import com.approval.system.mapper.UserMapper;
 import com.approval.system.service.IFlightChessEngine;
 import com.approval.system.service.IGameService;
 import com.approval.system.service.IGameTaskRecordService;
-import com.approval.system.service.IGameTaskService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.messaging.handler.annotation.DestinationVariable;
@@ -35,9 +34,6 @@ public class GameWebSocketController {
 
     @Autowired
     private IGameService gameService;
-
-    @Autowired
-    private IGameTaskService gameTaskService;
 
     @Autowired
     private IGameTaskRecordService gameTaskRecordService;
@@ -156,92 +152,26 @@ public class GameWebSocketController {
             }
 
             // 移动棋子
-            GameResponse gameResponse = gameService.movePiece(gameId, userId, pieceIndex);
+            IGameService.MoveResult move = gameService.movePieceWithResult(gameId, userId, pieceIndex);
+            GameResponse game = move.game();
+            List<Integer> pieces = game.getPlayer1Id().equals(userId) ? game.getPlayer1Pieces() : game.getPlayer2Pieces();
+            broadcastToGame(gameId, GameMessage.pieceMoved(gameId, userId, username, pieceIndex,
+                    move.fromPosition(), move.toPosition(), pieces));
 
-            // 获取移动前后位置
-            Game game = gameService.getGameById(gameId);
-            int playerNumber = game.getPlayer1Id().equals(userId) ? 1 : 2;
-            List<Integer> playerPieces = playerNumber == 1 ?
-                    gameResponse.getPlayer1Pieces() : gameResponse.getPlayer2Pieces();
-
-            // 广播棋子移动
-            GameMessage moveMessage = GameMessage.pieceMoved(gameId, userId, username,
-                    pieceIndex, 0, playerPieces.get(pieceIndex), playerPieces);
-            broadcastToGame(gameId, moveMessage);
-
-            // 检查是否触发任务 - 使用游戏自己的taskPositions而不是引擎默认值
-            int newPosition = playerPieces.get(pieceIndex);
-            List<Integer> gameTaskPositions = game.getTaskPositions();
-            boolean isTaskPosition = gameTaskPositions != null && gameTaskPositions.contains(newPosition);
-
-            if (isTaskPosition) {
-                // 从游戏的taskAssignments获取该位置对应的任务ID
-                Map<String, Object> taskAssignments = game.getTaskAssignments();
-                Long taskId = null;
-                if (taskAssignments != null) {
-                    Object taskIdObj = taskAssignments.get(String.valueOf(newPosition));
-                    if (taskIdObj instanceof Long) {
-                        taskId = (Long) taskIdObj;
-                    } else if (taskIdObj instanceof Integer) {
-                        taskId = ((Integer) taskIdObj).longValue();
-                    } else if (taskIdObj instanceof Number) {
-                        taskId = ((Number) taskIdObj).longValue();
-                    }
-                }
-
-                GameTaskResponse task = null;
-                if (taskId != null) {
-                    // 获取预分配的任务
-                    try {
-                        task = gameTaskService.getTaskById(taskId);
-                    } catch (Exception e) {
-                        log.warn("获取预分配任务失败，使用随机任务: taskId={}", taskId);
-                        task = gameTaskService.getRandomTask(null);
-                    }
-                } else {
-                    // 如果没有预分配任务，使用随机任务
-                    task = gameTaskService.getRandomTask(null);
-                }
-
-                if (task != null) {
-                    // 确定执行者（另一方玩家）
-                    Long executorPlayerId = game.getPlayer1Id().equals(userId)
-                            ? game.getPlayer2Id()
-                            : game.getPlayer1Id();
-
-                    // 创建任务记录（如果有未完成的任务，会返回null）
-                    GameTaskRecord record = gameTaskRecordService.triggerTask(
-                            gameId, task.getId(), userId, executorPlayerId, newPosition);
-
-                    // 只有成功创建任务记录时才广播
-                    if (record != null) {
-                        GameMessage taskMessage = GameMessage.taskTriggered(
-                                gameId, record.getId(), task.getId(),
-                                task.getTitle(), task.getDescription(), task.getPoints(),
-                                userId, executorPlayerId, username);
-                        broadcastToGame(gameId, taskMessage);
-                    }
-                }
+            GameTaskRecord record = move.taskRecord();
+            if (record != null) {
+                GameTaskResponse task = move.task();
+                broadcastToGame(gameId, GameMessage.taskTriggered(gameId, record.getId(), record.getTaskId(),
+                        task.getTitle(), task.getDescription(), task.getPoints(), userId,
+                        record.getExecutorPlayerId(), username));
             }
-
-            // 检查游戏是否结束
-            if (chessEngine.isGameOver(gameResponse)) {
-                Long winnerId = chessEngine.determineWinner(gameResponse);
-                if (winnerId != null) {
-                    gameService.endGame(gameId, winnerId);
-                    User winner = userMapper.selectById(winnerId);
-                    GameMessage endMessage = GameMessage.gameEnded(gameId, winnerId,
-                            winner != null ? winner.getRealName() : "玩家");
-                    broadcastToGame(gameId, endMessage);
-                }
+            if (game.getWinnerId() != null) {
+                User winner = userMapper.selectById(game.getWinnerId());
+                broadcastToGame(gameId, GameMessage.gameEnded(gameId, game.getWinnerId(),
+                        winner != null ? winner.getRealName() : "玩家"));
             } else {
-                // 发送轮次切换消息
-                Game updatedGame = gameService.getGameById(gameId);
-                Long currentPlayerId = updatedGame.getCurrentTurn() == 1 ?
-                        updatedGame.getPlayer1Id() : updatedGame.getPlayer2Id();
-                GameMessage turnMessage = GameMessage.turnChanged(gameId,
-                        updatedGame.getCurrentTurn(), currentPlayerId);
-                broadcastToGame(gameId, turnMessage);
+                Long next = game.getCurrentTurn() == 1 ? game.getPlayer1Id() : game.getPlayer2Id();
+                broadcastToGame(gameId, GameMessage.turnChanged(gameId, game.getCurrentTurn(), next));
             }
 
             // 发送游戏状态更新
@@ -271,6 +201,10 @@ public class GameWebSocketController {
         log.info("完成任务请求: gameId={}, userId={}, recordId={}", gameId, userId, recordId);
 
         try {
+            GameTaskRecord record = gameTaskRecordService.getById(recordId);
+            if (record == null || !gameId.equals(record.getGameId())) {
+                return;
+            }
             gameTaskRecordService.completeTask(recordId, userId, completionNote);
 
             // 广播任务完成
@@ -306,6 +240,10 @@ public class GameWebSocketController {
         log.info("放弃任务请求: gameId={}, userId={}, recordId={}", gameId, userId, recordId);
 
         try {
+            GameTaskRecord record = gameTaskRecordService.getById(recordId);
+            if (record == null || !gameId.equals(record.getGameId())) {
+                return;
+            }
             gameTaskRecordService.abandonTask(recordId, userId);
 
             // 广播任务放弃
@@ -355,6 +293,7 @@ public class GameWebSocketController {
         Long userId = getUserIdFromSession(headerAccessor);
 
         try {
+            gameService.requireGamePlayer(gameId, userId);
             gameService.updateLastMoveTime(gameId);
         } catch (Exception e) {
             log.debug("心跳更新失败: gameId={}, userId={}", gameId, userId);

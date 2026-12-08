@@ -84,7 +84,9 @@
                 :max-count="1"
                 :max-size="MAX_FILE_SIZE"
                 accept="audio/*,.wav,.mp3,.m4a,.aac,.webm,.ogg"
+                result-type="file"
                 :after-read="handleVoiceFileRead"
+                @delete="clearVoiceRequest"
                 @oversize="onOversize"
               >
                 <van-button size="small" plain type="primary" icon="plus" native-type="button" :loading="voiceConverting">
@@ -93,6 +95,7 @@
               </van-uploader>
             </template>
           </van-field>
+          <van-cell v-if="voiceConverting" title="正在处理音频" />
           <van-cell v-if="voiceRequest.url.value">
             <template #title>
               <audio class="voice-preview" :src="voiceRequest.url.value" controls preload="none"></audio>
@@ -187,8 +190,8 @@ import {
 } from '@/services/api'
 import { useUserStore } from '@/store/modules/user'
 import { useVoiceRecorder } from '@/composables/useVoiceRecorder'
-import { useBlobUrl } from '@/composables/useBlobUrl'
-import { getRecordingSupportStatus, normalizeAudioBlobToWav } from '@/utils/wavRecorder'
+import { useVoiceAttachment } from '@/composables/useVoiceAttachment'
+import { getRecordingSupportStatus } from '@/utils/wavRecorder'
 import VoiceRecorderPopup, { type RecorderState } from './VoiceRecorderPopup.vue'
 
 export interface CreatePrefill {
@@ -239,9 +242,10 @@ const showVoicePopup = ref(false)
 const voiceMode = ref<'fill' | 'request'>('fill')
 const voiceParsing = ref(false)
 const voiceTranscript = ref('')
-const voiceUploadFiles = ref<any[]>([])
-const voiceConverting = ref(false)
-const voiceRequest = useBlobUrl()
+const {
+  audio: voiceRequest, files: voiceUploadFiles, converting: voiceConverting,
+  read: handleVoiceFileRead, clear: clearVoiceRequest, setRecording,
+} = useVoiceAttachment()
 const recorder = useVoiceRecorder({
   maxSeconds: MAX_RECORD_SECONDS,
   onLimit: () => void finishVoice(),
@@ -345,11 +349,6 @@ function onOversize(): void {
 
 // ---------- 语音 ----------
 
-function clearVoiceRequest(clearUpload = true): void {
-  voiceRequest.clear()
-  if (clearUpload) voiceUploadFiles.value = []
-}
-
 async function startVoice(nextMode: 'fill' | 'request'): Promise<void> {
   if (!recordingSupport.supported) {
     showToast(nextMode === 'request'
@@ -392,8 +391,7 @@ async function finishVoice(): Promise<void> {
   }
 
   if (voiceMode.value === 'request') {
-    voiceRequest.set(audio)
-    voiceUploadFiles.value = []
+    setRecording(audio)
     showVoicePopup.value = false
     return
   }
@@ -415,40 +413,10 @@ async function finishVoice(): Promise<void> {
   }
 }
 
-function isAudioFile(file: File): boolean {
-  return file.type.startsWith('audio/') || /\.(wav|mp3|m4a|aac|mp4|webm|ogg)$/i.test(file.name)
-}
-
-async function handleVoiceFileRead(fileItem: any): Promise<void> {
-  const item = Array.isArray(fileItem) ? fileItem[0] : fileItem
-  const file = item?.file as File | undefined
-  if (!file) return
-
-  if (!isAudioFile(file)) {
-    voiceUploadFiles.value = []
-    showFailToast('请选择音频文件')
-    return
-  }
-
-  voiceConverting.value = true
-  item.status = 'uploading'
-  item.message = '处理中'
-  try {
-    voiceRequest.set(await normalizeAudioBlobToWav(file))
-    item.status = 'done'
-    item.message = ''
-  } catch (error: any) {
-    item.status = 'failed'
-    item.message = '处理失败'
-    showFailToast(error?.message || '音频处理失败，请换一个文件')
-  } finally {
-    voiceConverting.value = false
-  }
-}
-
 // ---------- 提交 ----------
 
 async function submit(): Promise<void> {
+  if (submitting.value || voiceConverting.value) return
   if (!form.approverId) {
     showFailToast('请选择审批人')
     return

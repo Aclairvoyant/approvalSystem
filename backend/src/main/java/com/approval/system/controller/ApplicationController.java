@@ -74,16 +74,7 @@ public class ApplicationController {
             @RequestParam("file") MultipartFile file) throws IOException {
         assertRelated(userId, approverId);
 
-        Application application = applicationService.createVoiceApplicationDraft(userId, approverId);
-        applicationService.validateVoiceApplicationAudioUpload(application.getId(), userId, file);
-        applicationService.processVoiceApplicationAudioAsync(
-                application.getId(),
-                userId,
-                file.getBytes(),
-                file.getOriginalFilename(),
-                file.getContentType(),
-                file.getSize()
-        );
+        Application application = applicationService.submitVoiceDraft(userId, approverId, file);
         return ApiResponse.success("语音申请创建成功", application);
     }
 
@@ -95,15 +86,7 @@ public class ApplicationController {
             @AuthenticationPrincipal Long userId,
             @PathVariable Long id,
             @RequestParam("file") MultipartFile file) throws IOException {
-        applicationService.validateVoiceApplicationAudioUpload(id, userId, file);
-        applicationService.processVoiceApplicationAudioAsync(
-                id,
-                userId,
-                file.getBytes(),
-                file.getOriginalFilename(),
-                file.getContentType(),
-                file.getSize()
-        );
+        applicationService.uploadVoiceDraft(id, userId, file);
         return ApiResponse.success("语音申请音频上传成功，正在处理中");
     }
 

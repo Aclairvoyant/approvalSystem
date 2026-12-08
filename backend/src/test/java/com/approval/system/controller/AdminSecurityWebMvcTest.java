@@ -10,6 +10,7 @@ import com.approval.system.service.INotificationService;
 import com.approval.system.service.ISystemSettingService;
 import com.approval.system.service.IUserRelationService;
 import com.approval.system.service.IUserService;
+import com.approval.system.service.ai.AiConnectionTester;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -79,6 +80,9 @@ class AdminSecurityWebMvcTest {
     @MockitoBean
     private IUserRelationService userRelationService;
 
+    @MockitoBean
+    private AiConnectionTester aiConnectionTester;
+
     @BeforeEach
     void setUpTokens() {
         givenToken(ADMIN_TOKEN, 1L, new ActiveUserChecker.UserAuthState(true, true));
@@ -125,6 +129,14 @@ class AdminSecurityWebMvcTest {
                 .andExpect(status().isForbidden());
 
         verify(applicationService, never()).adminApproveApplication(anyLong(), anyLong(), any());
+    }
+
+    @Test
+    void regularUserCannotTestModelConnections() throws Exception {
+        mockMvc.perform(as(USER_TOKEN, post("/api/admin/settings/voice/test").param("target", "chat")))
+                .andExpect(status().isForbidden());
+
+        verifyNoInteractions(aiConnectionTester);
     }
 
     @Test

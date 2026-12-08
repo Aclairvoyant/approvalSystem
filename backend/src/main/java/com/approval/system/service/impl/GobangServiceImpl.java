@@ -16,6 +16,7 @@ import com.approval.system.service.IGobangEngine;
 import com.approval.system.service.IGobangService;
 import com.approval.system.service.IUserRelationService;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -163,6 +164,9 @@ public class GobangServiceImpl implements IGobangService {
         ensurePlaying(game);
         ensureParticipant(game, userId);
 
+        if (findPendingUndoRequest(gameId) != null) {
+            throw BusinessException.conflict("请先处理悔棋请求");
+        }
         int color = getPlayerColor(game, userId);
         if (!Objects.equals(game.getCurrentTurn(), color)) {
             throw BusinessException.badRequest("还没轮到你");
@@ -175,9 +179,9 @@ public class GobangServiceImpl implements IGobangService {
         game.setBoardData(writeJson(board));
         game.setLastMoveId(null);
         game.setUpdatedAt(LocalDateTime.now());
-        if (won) {
+        if (won || board.stream().noneMatch(line -> line.contains(IGobangEngine.EMPTY))) {
             game.setGameStatus(GameStatusEnum.FINISHED.getCode());
-            game.setWinnerId(userId);
+            game.setWinnerId(won ? userId : null);
             game.setEndedAt(LocalDateTime.now());
         } else {
             game.setCurrentTurn(color == IGobangEngine.BLACK ? IGobangEngine.WHITE : IGobangEngine.BLACK);
@@ -273,6 +277,11 @@ public class GobangServiceImpl implements IGobangService {
         }
 
         List<GobangMove> moves = getOrderedMoves(gameId);
+        List<GobangMove> effective = getEffectivePlaceMoves(moves);
+        if (effective.isEmpty() || !Objects.equals(effective.get(effective.size() - 1).getMoveNumber(),
+                request.getTargetMoveNumber())) {
+            throw BusinessException.conflict("棋局已变化，请拒绝过期的悔棋请求");
+        }
         List<List<Integer>> board = rebuildBoardWithoutMove(moves, request.getTargetMoveNumber());
         Integer undoneColor = moves.stream()
                 .filter(move -> Objects.equals(move.getMoveNumber(), request.getTargetMoveNumber()))
@@ -362,9 +371,8 @@ public class GobangServiceImpl implements IGobangService {
 
     @Override
     public void updateLastMoveTime(Long gameId) {
-        GobangGame game = getGameById(gameId);
-        game.setUpdatedAt(LocalDateTime.now());
-        gobangGameMapper.updateById(game);
+        gobangGameMapper.update(null, new UpdateWrapper<GobangGame>().eq("id", gameId)
+                .eq("game_status", GameStatusEnum.PLAYING.getCode()).set("updated_at", LocalDateTime.now()));
     }
 
     @Override

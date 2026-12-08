@@ -8,7 +8,8 @@ import lombok.Getter;
 public enum NotifyTypeEnum {
     SMS(1, "短信"),
     EMAIL(2, "邮件"),
-    PUSH(3, "APP推送");
+    PUSH(3, "APP推送"),
+    VOICE(4, "语音");
 
     private final Integer code;
     private final String desc;

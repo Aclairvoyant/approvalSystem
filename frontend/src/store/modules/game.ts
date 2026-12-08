@@ -65,11 +65,13 @@ export const useGameStore = defineStore('game', () => {
   const diceResult = ref<number | null>(null)
   const isDiceRolling = ref(false)
   const triggeredTask = ref<TriggeredTask | null>(null)
+  const taskAction = ref<'complete' | 'abandon' | null>(null)
   const errorMessage = ref<string | null>(null)
   const gameHistory = ref<GameInfo[]>([])
 
   // 每次进入 / 离开房间都会递增，用来丢弃已经离开的房间迟到的响应
   let roomToken = 0
+  let stateRevision = 0
   let diceTimeout: ReturnType<typeof setTimeout> | null = null
 
   // 计算属性
@@ -138,9 +140,13 @@ export const useGameStore = defineStore('game', () => {
       onConnectionChange: (connected) => {
         isConnected.value = connected
         // 断线期间发出的掷骰子请求不会有回应，避免按钮一直转圈
-        if (!connected) clearDiceRolling()
+        if (!connected) {
+          clearDiceRolling()
+          taskAction.value = null
+        }
       },
       onError: (error) => {
+        taskAction.value = null
         errorMessage.value = error.message
         showToast({ type: 'fail', message: error.message })
       },
@@ -176,6 +182,7 @@ export const useGameStore = defineStore('game', () => {
     currentGame.value = null
     diceResult.value = null
     triggeredTask.value = null
+    taskAction.value = null
     errorMessage.value = null
     clearDiceRolling()
   }
@@ -184,6 +191,7 @@ export const useGameStore = defineStore('game', () => {
    * 处理WebSocket消息
    */
   function handleMessage(message: GameMessage): void {
+    stateRevision++
     switch (message.type) {
       case MessageType.GAME_STATE_UPDATE:
         handleGameStateUpdate(message)
@@ -224,8 +232,15 @@ export const useGameStore = defineStore('game', () => {
       currentGame.value.currentTurn = message.data.currentTurn
       currentGame.value.player1Pieces = message.data.player1Pieces
       currentGame.value.player2Pieces = message.data.player2Pieces
-      currentGame.value.lastDiceResult = message.data.lastDiceResult
+      restoreDice(message.data.lastDiceResult)
     }
+  }
+
+  function restoreDice(value: number | null): void {
+    if (!currentGame.value) return
+    const valid = value !== null && Number.isInteger(value) && value >= 1 && value <= 6 ? value : null
+    currentGame.value.lastDiceResult = valid
+    diceResult.value = isGamePlaying.value && isMyTurn.value ? valid : null
   }
 
   function handleDiceRolled(message: GameMessage): void {
@@ -291,9 +306,18 @@ export const useGameStore = defineStore('game', () => {
     const gameId = currentGame.value?.id
     if (!gameId) return
     const token = roomToken
+    const revision = stateRevision
     try {
       const game = await gameApi.getGameDetail(gameId)
-      if (token === roomToken) currentGame.value = game as GameInfo
+      if (token !== roomToken) return
+      // 同步推送比这次查询更新时，保留实时棋面，但仍补齐新加入玩家的资料。
+      const live = currentGame.value
+      currentGame.value = revision === stateRevision || !live ? game as GameInfo : {
+        ...game, currentTurn: live.currentTurn, player1Pieces: live.player1Pieces,
+        player2Pieces: live.player2Pieces, lastDiceResult: live.lastDiceResult,
+        ...(live.gameStatus === GameStatus.FINISHED && { gameStatus: live.gameStatus, winnerId: live.winnerId })
+      } as GameInfo
+      restoreDice(currentGame.value.lastDiceResult)
     } catch {
       // 只是补充刷新，失败时保留当前状态
     }
@@ -301,6 +325,7 @@ export const useGameStore = defineStore('game', () => {
 
   function handleTaskTriggered(message: GameMessage): void {
     if (message.data) {
+      taskAction.value = null
       triggeredTask.value = {
         taskId: message.data.taskId,
         recordId: message.data.recordId,
@@ -315,6 +340,7 @@ export const useGameStore = defineStore('game', () => {
   }
 
   function handleTaskEnded(message: GameMessage): void {
+    taskAction.value = null
     triggeredTask.value = null
     const isCompleted = message.type === MessageType.TASK_COMPLETED
     showToast({
@@ -341,6 +367,7 @@ export const useGameStore = defineStore('game', () => {
   function handleError(message: GameMessage): void {
     // 错误会广播给房间里的两个人，只提示发起操作的那一方
     if (message.senderId && message.senderId !== userStore.userId) return
+    taskAction.value = null
     clearDiceRolling()
     if (message.data?.error) {
       errorMessage.value = message.data.error
@@ -417,6 +444,7 @@ export const useGameStore = defineStore('game', () => {
     const game = await gameApi.getGameDetail(gameId)
     if (token !== roomToken) return
     currentGame.value = game as GameInfo
+    restoreDice(game.lastDiceResult)
 
     try {
       await connectWebSocket()
@@ -500,8 +528,9 @@ export const useGameStore = defineStore('game', () => {
    * 完成任务：弹窗等服务端广播 TASK_COMPLETED 后才关闭
    */
   function completeTask(recordId: number, completionNote?: string): boolean {
-    if (!currentGame.value) return false
+    if (!currentGame.value || taskAction.value) return false
     const sent = gameWebSocket.completeTask(currentGame.value.id, recordId, completionNote)
+    if (sent) taskAction.value = 'complete'
     if (!sent) showToast({ type: 'fail', message: '连接已断开，正在重连' })
     return sent
   }
@@ -510,8 +539,9 @@ export const useGameStore = defineStore('game', () => {
    * 放弃任务
    */
   function abandonTask(recordId: number): boolean {
-    if (!currentGame.value) return false
+    if (!currentGame.value || taskAction.value) return false
     const sent = gameWebSocket.abandonTask(currentGame.value.id, recordId)
+    if (sent) taskAction.value = 'abandon'
     if (!sent) showToast({ type: 'fail', message: '连接已断开，正在重连' })
     return sent
   }
@@ -565,6 +595,7 @@ export const useGameStore = defineStore('game', () => {
     diceResult,
     isDiceRolling,
     triggeredTask,
+    taskAction,
     errorMessage,
     gameHistory,
 

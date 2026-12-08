@@ -46,12 +46,12 @@ export class StompRoomClient<M extends { type: string; senderId?: number }> {
     if (this.client?.connected) return Promise.resolve()
     if (this.connecting) return this.connecting
 
-    if (!this.client) this.createClient()
-
-    this.connecting = new Promise<void>((resolve, reject) => {
+    const pending = new Promise<void>((resolve, reject) => {
       this.waiter = { resolve, reject }
     })
-    return this.connecting
+    this.connecting = pending
+    if (!this.client) this.createClient()
+    return pending
   }
 
   private waiter: { resolve: () => void; reject: (error: Error) => void } | null = null
@@ -76,16 +76,19 @@ export class StompRoomClient<M extends { type: string; senderId?: number }> {
       heartbeatOutgoing: 10000,
       debug: () => {},
       onConnect: () => {
+        if (this.client !== client) return
         this.callbacks.onConnectionChange?.(true)
         if (this.roomId !== null) this.subscribeNow(this.roomId)
         this.settleWaiter()
       },
       onStompError: (frame) => {
+        if (this.client !== client) return
         const error = new Error(frame.headers.message || '实时连接出错')
         if (this.waiter) this.settleWaiter(error)
         else this.callbacks.onError?.(error)
       },
       onWebSocketClose: () => {
+        if (this.client !== client) return
         this.stopHeartbeat()
         // 连接断开后旧订阅随之失效，重连成功时 onConnect 会重新订阅
         this.subscriptions = []
@@ -121,12 +124,10 @@ export class StompRoomClient<M extends { type: string; senderId?: number }> {
 
   disconnect(): void {
     this.leaveRoom()
-    this.waiter = null
-    this.connecting = null
-    if (this.client) {
-      void this.client.deactivate()
-      this.client = null
-    }
+    this.settleWaiter(new Error('实时连接已断开'))
+    const previous = this.client
+    this.client = null
+    if (previous) void previous.deactivate()
     this.callbacks.onConnectionChange?.(false)
   }
 
@@ -141,7 +142,9 @@ export class StompRoomClient<M extends { type: string; senderId?: number }> {
   private subscribeNow(roomId: number): void {
     if (!this.client?.connected) return
     this.unsubscribe()
+    const client = this.client
     const handle = (frame: IMessage): void => {
+      if (this.client !== client || this.roomId !== roomId) return
       try {
         this.callbacks.onMessage?.(JSON.parse(frame.body) as M)
       } catch {

@@ -4,6 +4,10 @@ import com.approval.system.common.enums.GameStatusEnum;
 import com.approval.system.dto.GameResponse;
 import com.approval.system.entity.Game;
 import com.approval.system.entity.GameMove;
+import com.approval.system.entity.GameTaskRecord;
+import com.approval.system.dto.GameTaskResponse;
+import com.approval.system.service.IGameTaskRecordService;
+import com.approval.system.service.IGameService;
 import com.approval.system.mapper.GameMapper;
 import com.approval.system.mapper.GameMoveMapper;
 import com.approval.system.mapper.UserMapper;
@@ -47,6 +51,9 @@ class GameServiceDiceTest {
     @Mock
     private IGameTaskService gameTaskService;
 
+    @Mock
+    private IGameTaskRecordService taskRecordService;
+
     private final FlightChessEngineImpl chessEngine = new FlightChessEngineImpl();
 
     private GameServiceImpl service;
@@ -59,6 +66,7 @@ class GameServiceDiceTest {
         ReflectionTestUtils.setField(service, "userMapper", userMapper);
         ReflectionTestUtils.setField(service, "gameTaskService", gameTaskService);
         ReflectionTestUtils.setField(service, "chessEngine", chessEngine);
+        ReflectionTestUtils.setField(service, "taskRecordService", taskRecordService);
     }
 
     @Test
@@ -116,6 +124,38 @@ class GameServiceDiceTest {
         ArgumentCaptor<GameMove> move = ArgumentCaptor.forClass(GameMove.class);
         verify(gameMoveMapper).insert(move.capture());
         assertThat(move.getValue().getDiceResult()).isEqualTo(3);
+    }
+
+    @Test
+    void assignedTaskAndMovementCoordinatesMatchTheRecordedMove() {
+        Game game = playingGame(3);
+        game.setPlayer1Pieces(List.of(10, 0));
+        int landing = chessEngine.calculateNewPosition(10, 3, 1);
+        game.setTaskPositions(List.of(landing));
+        game.setTaskAssignments(java.util.Map.of(String.valueOf(landing), 77));
+        givenGame(game);
+        when(gameMapper.update(isNull(), any())).thenReturn(1);
+        when(gameTaskService.getTaskById(77L)).thenReturn(GameTaskResponse.builder().id(77L).title("自定义").build());
+        when(taskRecordService.triggerTask(GAME_ID, 77L, PLAYER1, PLAYER2, landing))
+                .thenReturn(GameTaskRecord.builder().id(12L).taskId(77L).build());
+
+        IGameService.MoveResult result = service.movePieceWithResult(GAME_ID, PLAYER1, 0);
+
+        ArgumentCaptor<GameMove> move = ArgumentCaptor.forClass(GameMove.class);
+        verify(gameMoveMapper).insert(move.capture());
+        assertThat(result.fromPosition()).isEqualTo(10).isEqualTo(move.getValue().getFromPosition());
+        assertThat(result.toPosition()).isEqualTo(landing).isEqualTo(move.getValue().getToPosition());
+        assertThat(result.taskRecord().getTaskId()).isEqualTo(77L).isEqualTo(move.getValue().getTaskId());
+        verify(gameTaskService, never()).getRandomTask(any());
+    }
+
+    @Test
+    void heartbeatOnlyUpdatesTheActivityColumnForPlayingRooms() {
+        service.updateLastMoveTime(GAME_ID);
+        UpdateWrapper<Game> update = capturedUpdate();
+        assertThat(update.getSqlSet()).startsWith("last_move_time=").doesNotContain(",");
+        assertThat(update.getSqlSegment()).contains("game_status =").contains("id =");
+        verify(gameMapper, never()).updateById(any(Game.class));
     }
 
     @Test

@@ -13,7 +13,8 @@ import org.springframework.cache.CacheManager;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.Charset;
-import java.util.Random;
+import java.security.SecureRandom;
+import org.springframework.util.StringUtils;
 
 @Slf4j
 @Service
@@ -25,22 +26,23 @@ public class EmailServiceImpl implements IEmailService {
     @Autowired(required = false)
     private ISystemSettingService systemSettingService;
 
-    @Value("${spring.mail.host}")
+    @Value("${spring.mail.host:}")
     private String mailHost;
 
-    @Value("${spring.mail.port}")
+    @Value("${spring.mail.port:465}")
     private Integer mailPort;
 
-    @Value("${spring.mail.username}")
+    @Value("${spring.mail.username:}")
     private String fromEmail;
 
-    @Value("${spring.mail.password}")
+    @Value("${spring.mail.password:}")
     private String mailPassword;
 
     @Value("${spring.mail.properties.mail.smtp.ssl.enable:true}")
     private Boolean mailSslEnabled;
 
     private static final int CODE_LENGTH = 6;
+    private static final SecureRandom RANDOM = new SecureRandom();
     private static final int RATE_LIMIT_SECONDS = 60; // 60秒内只能发送一次
 
     /**
@@ -48,7 +50,14 @@ public class EmailServiceImpl implements IEmailService {
      */
     private MailAccount createMailAccount() {
         EffectiveEmailSettings settings = resolveEmailSettings();
+        if (settings == null || !StringUtils.hasText(settings.getHost()) || settings.getPort() == null
+                || !StringUtils.hasText(settings.getUsername()) || !StringUtils.hasText(settings.getPassword())
+                || !StringUtils.hasText(settings.getFromEmail())) {
+            throw new IllegalStateException("SMTP 尚未配置");
+        }
         MailAccount account = new MailAccount();
+        account.setConnectionTimeout(10_000);
+        account.setTimeout(30_000);
         account.setHost(settings.getHost());
         account.setPort(settings.getPort());
         account.setAuth(true);
@@ -106,7 +115,7 @@ public class EmailServiceImpl implements IEmailService {
                 sendRecordCache.put(email, System.currentTimeMillis());
             }
 
-            log.info("邮箱验证码发送成功，邮箱: {}，验证码：{}", email, code);
+            log.info("邮箱验证码发送成功，邮箱: {}", email);
             return true;
         } catch (Exception e) {
             log.error("邮箱验证码发送失败，邮箱: {}", email, e);
@@ -233,10 +242,9 @@ public class EmailServiceImpl implements IEmailService {
      * 生成6位数字验证码
      */
     private String generateVerificationCode() {
-        Random random = new Random();
         StringBuilder code = new StringBuilder();
         for (int i = 0; i < CODE_LENGTH; i++) {
-            code.append(random.nextInt(10));
+            code.append(RANDOM.nextInt(10));
         }
         return code.toString();
     }

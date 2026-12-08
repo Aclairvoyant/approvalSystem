@@ -11,6 +11,7 @@ import com.approval.system.dto.VoiceModelSettingsUpdateRequest;
 import com.approval.system.entity.SystemSetting;
 import com.approval.system.mapper.SystemSettingMapper;
 import com.approval.system.service.ISystemSettingService;
+import com.approval.system.service.ai.ChatApiFormat;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -50,6 +51,7 @@ public class SystemSettingServiceImpl implements ISystemSettingService {
     private static final String VOICE_CHAT_API_KEY_HEADER = "voice.chat.apiKeyHeader";
     private static final String VOICE_CHAT_API_KEY = "voice.chat.apiKey";
     private static final String VOICE_CHAT_MODEL = "voice.chatModel";
+    private static final String VOICE_CHAT_FORMAT = "voice.chat.format";
 
     @Autowired
     private SystemSettingMapper systemSettingMapper;
@@ -135,10 +137,64 @@ public class SystemSettingServiceImpl implements ISystemSettingService {
             throw BusinessException.badRequest("语音大模型配置不能为空");
         }
 
-        EffectiveVoiceModelSettings current = getEffectiveVoiceModelSettings();
-        String currentProvider = normalizeProvider(current.getProvider());
+        Map<String, String> stored = loadSettings();
+        EffectiveVoiceModelSettings current = effectiveVoiceSettings(stored);
+        EffectiveVoiceModelSettings merged = mergeVoiceSettings(request, current, stored);
+        boolean providerChanged = isProviderChanged(request, current);
+
+        replaceSetting(VOICE_ENABLED, String.valueOf(Boolean.TRUE.equals(merged.getEnabled())), false, "Voice model enabled", updatedBy);
+        replaceSetting(VOICE_PROVIDER, merged.getProvider(), false, "Voice model provider", updatedBy);
+        replaceSetting(VOICE_ASR_BASE_URL, merged.getAsrBaseUrl(), false, "Voice ASR base URL", updatedBy);
+        replaceSetting(VOICE_ASR_AUTH_SCHEME, merged.getAsrAuthScheme(), false, "Voice ASR auth scheme", updatedBy);
+        replaceSetting(VOICE_ASR_API_KEY_HEADER, merged.getAsrApiKeyHeader(), false, "Voice ASR API key header", updatedBy);
+        replaceSetting(VOICE_ASR_MODEL, merged.getAsrModel(), false, "Voice ASR model", updatedBy);
+        replaceSetting(VOICE_CHAT_BASE_URL, merged.getChatBaseUrl(), false, "Voice chat base URL", updatedBy);
+        replaceSetting(VOICE_CHAT_AUTH_SCHEME, merged.getChatAuthScheme(), false, "Voice chat auth scheme", updatedBy);
+        replaceSetting(VOICE_CHAT_API_KEY_HEADER, merged.getChatApiKeyHeader(), false, "Voice chat API key header", updatedBy);
+        replaceSetting(VOICE_CHAT_MODEL, merged.getChatModel(), false, "Voice chat model", updatedBy);
+        replaceSetting(VOICE_CHAT_FORMAT, merged.getChatFormat(), false, "Voice chat API format", updatedBy);
+        replaceSetting(VOICE_BASE_URL, merged.getAsrBaseUrl(), false, "Legacy voice model base URL", updatedBy);
+        replaceSetting(VOICE_AUTH_SCHEME, merged.getAsrAuthScheme(), false, "Legacy voice model auth scheme", updatedBy);
+        replaceSetting(VOICE_API_KEY_HEADER, merged.getAsrApiKeyHeader(), false, "Legacy voice model API key header", updatedBy);
+        if (StringUtils.hasText(request.getApiKey())) {
+            String apiKey = request.getApiKey().trim();
+            replaceSetting(VOICE_API_KEY, apiKey, true, "Legacy voice model API key", updatedBy);
+            replaceSetting(VOICE_ASR_API_KEY, apiKey, true, "Voice ASR API key", updatedBy);
+            replaceSetting(VOICE_CHAT_API_KEY, apiKey, true, "Voice chat API key", updatedBy);
+        }
+        if (StringUtils.hasText(request.getAsrApiKey())) {
+            replaceSetting(VOICE_ASR_API_KEY, request.getAsrApiKey().trim(), true, "Voice ASR API key", updatedBy);
+        }
+        if (StringUtils.hasText(request.getChatApiKey())) {
+            replaceSetting(VOICE_CHAT_API_KEY, request.getChatApiKey().trim(), true, "Voice chat API key", updatedBy);
+        } else if (providerChanged && !StringUtils.hasText(request.getApiKey())) {
+            replaceSetting(VOICE_CHAT_API_KEY, "", true, "Voice chat API key", updatedBy);
+        }
+
+        return getVoiceModelSettings();
+    }
+
+    @Override
+    public EffectiveVoiceModelSettings previewVoiceModelSettings(VoiceModelSettingsUpdateRequest request) {
+        Map<String, String> stored = loadSettings();
+        EffectiveVoiceModelSettings current = effectiveVoiceSettings(stored);
+        return request == null ? current : mergeVoiceSettings(request, current, stored);
+    }
+
+    @Override
+    public EffectiveVoiceModelSettings getEffectiveVoiceModelSettings() {
+        return effectiveVoiceSettings(loadSettings());
+    }
+
+    /**
+     * 把后台提交的表单合并到当前配置上，得到保存后会生效的配置（不写库）。
+     * 规则：表单留空沿用当前值；切换服务商时，未填写的 Chat 地址/模型/鉴权/格式换成该服务商的默认值，Chat Key 需要重新填写。
+     */
+    private EffectiveVoiceModelSettings mergeVoiceSettings(VoiceModelSettingsUpdateRequest request,
+                                                           EffectiveVoiceModelSettings current,
+                                                           Map<String, String> stored) {
         String provider = normalizeProvider(valueOrCurrent(request.getProvider(), current.getProvider()));
-        boolean providerChanged = StringUtils.hasText(request.getProvider()) && !provider.equals(currentProvider);
+        boolean providerChanged = isProviderChanged(request, current);
         String asrAuthScheme = normalizeAuthScheme(firstText(
                 request.getAsrAuthScheme(),
                 request.getAuthScheme(),
@@ -181,47 +237,57 @@ public class SystemSettingServiceImpl implements ISystemSettingService {
                 providerChanged ? defaultChatModel(provider, current.getChatModel()) : current.getChatModel(),
                 "语音大模型名称不能为空"
         );
+        // 不认识的格式直接 400，避免保存后调用时才失败
+        String chatFormat = ChatApiFormat.fromCode(firstText(
+                request.getChatFormat(),
+                providerChanged ? ChatApiFormat.DEFAULT.getCode() : current.getChatFormat()
+        )).getCode();
         Boolean enabled = request.getEnabled() != null ? request.getEnabled() : current.getEnabled();
 
-        replaceSetting(VOICE_ENABLED, String.valueOf(Boolean.TRUE.equals(enabled)), false, "Voice model enabled", updatedBy);
-        replaceSetting(VOICE_PROVIDER, provider, false, "Voice model provider", updatedBy);
-        replaceSetting(VOICE_ASR_BASE_URL, asrBaseUrl, false, "Voice ASR base URL", updatedBy);
-        replaceSetting(VOICE_ASR_AUTH_SCHEME, asrAuthScheme, false, "Voice ASR auth scheme", updatedBy);
-        replaceSetting(VOICE_ASR_API_KEY_HEADER, asrApiKeyHeader, false, "Voice ASR API key header", updatedBy);
-        replaceSetting(VOICE_ASR_MODEL, asrModel, false, "Voice ASR model", updatedBy);
-        replaceSetting(VOICE_CHAT_BASE_URL, chatBaseUrl, false, "Voice chat base URL", updatedBy);
-        replaceSetting(VOICE_CHAT_AUTH_SCHEME, chatAuthScheme, false, "Voice chat auth scheme", updatedBy);
-        replaceSetting(VOICE_CHAT_API_KEY_HEADER, chatApiKeyHeader, false, "Voice chat API key header", updatedBy);
-        replaceSetting(VOICE_CHAT_MODEL, chatModel, false, "Voice chat model", updatedBy);
-        replaceSetting(VOICE_BASE_URL, asrBaseUrl, false, "Legacy voice model base URL", updatedBy);
-        replaceSetting(VOICE_AUTH_SCHEME, asrAuthScheme, false, "Legacy voice model auth scheme", updatedBy);
-        replaceSetting(VOICE_API_KEY_HEADER, asrApiKeyHeader, false, "Legacy voice model API key header", updatedBy);
-        if (StringUtils.hasText(request.getApiKey())) {
-            String apiKey = request.getApiKey().trim();
-            replaceSetting(VOICE_API_KEY, apiKey, true, "Legacy voice model API key", updatedBy);
-            replaceSetting(VOICE_ASR_API_KEY, apiKey, true, "Voice ASR API key", updatedBy);
-            replaceSetting(VOICE_CHAT_API_KEY, apiKey, true, "Voice chat API key", updatedBy);
-        }
-        if (StringUtils.hasText(request.getAsrApiKey())) {
-            replaceSetting(VOICE_ASR_API_KEY, request.getAsrApiKey().trim(), true, "Voice ASR API key", updatedBy);
-        }
-        if (StringUtils.hasText(request.getChatApiKey())) {
-            replaceSetting(VOICE_CHAT_API_KEY, request.getChatApiKey().trim(), true, "Voice chat API key", updatedBy);
-        } else if (providerChanged && !StringUtils.hasText(request.getApiKey())) {
-            replaceSetting(VOICE_CHAT_API_KEY, "", true, "Voice chat API key", updatedBy);
+        // 与保存时写 Key 的规则保持一致：留空沿用；切换服务商且没填新 Key 时，Chat Key 回到该服务商的默认值
+        String asrApiKey = firstText(request.getAsrApiKey(), request.getApiKey(), current.getAsrApiKey());
+        String chatApiKey = firstText(request.getChatApiKey(), request.getApiKey());
+        if (chatApiKey == null) {
+            chatApiKey = providerChanged
+                    ? defaultChatApiKeyFallback(provider, legacyApiKey(stored))
+                    : current.getChatApiKey();
         }
 
-        return getVoiceModelSettings();
+        return EffectiveVoiceModelSettings.builder()
+                .enabled(enabled)
+                .provider(provider)
+                .asrBaseUrl(asrBaseUrl)
+                .asrAuthScheme(asrAuthScheme)
+                .asrApiKeyHeader(asrApiKeyHeader)
+                .asrApiKey(asrApiKey)
+                .asrModel(asrModel)
+                .chatBaseUrl(chatBaseUrl)
+                .chatAuthScheme(chatAuthScheme)
+                .chatApiKeyHeader(chatApiKeyHeader)
+                .chatApiKey(chatApiKey)
+                .chatModel(chatModel)
+                .chatFormat(chatFormat)
+                .baseUrl(asrBaseUrl)
+                .authScheme(asrAuthScheme)
+                .apiKeyHeader(asrApiKeyHeader)
+                .apiKey(asrApiKey)
+                .build();
     }
 
-    @Override
-    public EffectiveVoiceModelSettings getEffectiveVoiceModelSettings() {
-        Map<String, String> settings = loadSettings();
+    private boolean isProviderChanged(VoiceModelSettingsUpdateRequest request, EffectiveVoiceModelSettings current) {
+        return StringUtils.hasText(request.getProvider())
+                && !normalizeProvider(request.getProvider()).equals(normalizeProvider(current.getProvider()));
+    }
+
+    private String legacyApiKey(Map<String, String> settings) {
+        return valueOrDefault(settings, VOICE_API_KEY, miMoConfig.getApiKey());
+    }
+
+    private EffectiveVoiceModelSettings effectiveVoiceSettings(Map<String, String> settings) {
         String provider = normalizeProvider(valueOrDefault(settings, VOICE_PROVIDER, "mimo"));
         String legacyBaseUrl = valueOrDefault(settings, VOICE_BASE_URL, miMoConfig.getBaseUrl());
         String legacyAuthScheme = normalizeAuthScheme(valueOrDefault(settings, VOICE_AUTH_SCHEME, "api_key"));
-        String legacyApiKeyHeader = valueOrDefault(settings, VOICE_API_KEY_HEADER, defaultApiKeyHeader(legacyAuthScheme));
-        String legacyApiKey = valueOrDefault(settings, VOICE_API_KEY, miMoConfig.getApiKey());
+        String legacyApiKey = legacyApiKey(settings);
 
         String asrAuthScheme = normalizeAuthScheme(valueOrDefault(settings, VOICE_ASR_AUTH_SCHEME, legacyAuthScheme));
         String chatAuthScheme = normalizeAuthScheme(valueOrDefault(settings, VOICE_CHAT_AUTH_SCHEME, defaultAuthScheme(provider)));
@@ -245,6 +311,7 @@ public class SystemSettingServiceImpl implements ISystemSettingService {
                 .chatApiKeyHeader(chatApiKeyHeader)
                 .chatApiKey(chatApiKey)
                 .chatModel(valueOrDefault(settings, VOICE_CHAT_MODEL, defaultChatModel(provider, miMoConfig.getChatModel())))
+                .chatFormat(ChatApiFormat.fromCodeOrDefault(settings.get(VOICE_CHAT_FORMAT)).getCode())
                 .baseUrl(asrBaseUrl)
                 .authScheme(asrAuthScheme)
                 .apiKeyHeader(asrApiKeyHeader)
@@ -309,6 +376,7 @@ public class SystemSettingServiceImpl implements ISystemSettingService {
                 .chatAuthScheme(settings.getChatAuthScheme())
                 .chatApiKeyHeader(settings.getChatApiKeyHeader())
                 .chatModel(settings.getChatModel())
+                .chatFormat(settings.getChatFormat())
                 .chatApiKeyConfigured(chatConfigured)
                 .chatApiKeyMasked(chatConfigured ? maskSecret(settings.getChatApiKey()) : "")
                 .baseUrl(settings.getBaseUrl())

@@ -36,6 +36,8 @@ class GameSubscriptionInterceptorTest {
     private static final long OUTSIDER = 99L;
 
     @Mock
+    private com.approval.system.service.IGameService gameService;
+    @Mock
     private IGobangService gobangService;
     @Mock
     private IMahjongService mahjongService;
@@ -45,7 +47,7 @@ class GameSubscriptionInterceptorTest {
 
     @BeforeEach
     void setUp() {
-        interceptor = new GameSubscriptionInterceptor(gobangService, mahjongService);
+        interceptor = new GameSubscriptionInterceptor(gameService, gobangService, mahjongService);
         when(mahjongService.isSeated(5L, PLAYER)).thenReturn(true);
         when(mahjongService.isSeated(5L, OUTSIDER)).thenReturn(false);
     }
@@ -84,8 +86,21 @@ class GameSubscriptionInterceptorTest {
         when(gobangService.validateGamePlayer(1L, OUTSIDER)).thenReturn(false);
         assertThatThrownBy(() -> interceptor.preSend(subscribe("/topic/gobang/1", OUTSIDER), channel))
                 .isInstanceOf(AccessDeniedException.class);
-        assertThatCode(() -> interceptor.preSend(subscribe("/topic/game/1", OUTSIDER), channel))
+        assertThatThrownBy(() -> interceptor.preSend(subscribe("/topic/game/1", OUTSIDER), channel))
+                .isInstanceOf(AccessDeniedException.class);
+        when(gameService.validateGamePlayer(1L, PLAYER)).thenReturn(true);
+        assertThatCode(() -> interceptor.preSend(subscribe("/topic/game/1", PLAYER), channel)).doesNotThrowAnyException();
+    }
+
+    @Test
+    void clientsCanSendRoomCommandsButCannotPublishToTheBroker() {
+        when(gameService.validateGamePlayer(1L, PLAYER)).thenReturn(true);
+        assertThatCode(() -> interceptor.preSend(frame(StompCommand.SEND, "/app/game/1/sync", PLAYER), channel))
                 .doesNotThrowAnyException();
+        assertThatThrownBy(() -> interceptor.preSend(frame(StompCommand.SEND, "/topic/game/1", PLAYER), channel))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> interceptor.preSend(frame(StompCommand.SEND, "/app/game/1/sync", OUTSIDER), channel))
+                .isInstanceOf(AccessDeniedException.class);
     }
 
     @Test
@@ -102,7 +117,11 @@ class GameSubscriptionInterceptorTest {
     }
 
     private static Message<byte[]> subscribe(String destination, Long userId) {
-        StompHeaderAccessor accessor = StompHeaderAccessor.create(StompCommand.SUBSCRIBE);
+        return frame(StompCommand.SUBSCRIBE, destination, userId);
+    }
+
+    private static Message<byte[]> frame(StompCommand command, String destination, Long userId) {
+        StompHeaderAccessor accessor = StompHeaderAccessor.create(command);
         accessor.setDestination(destination);
         accessor.setSubscriptionId("sub-1");
         Map<String, Object> attributes = new HashMap<>();

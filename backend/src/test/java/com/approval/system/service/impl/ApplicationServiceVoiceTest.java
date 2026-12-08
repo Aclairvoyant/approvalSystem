@@ -64,10 +64,18 @@ class ApplicationServiceVoiceTest {
     private ApplicationEventPublisher eventPublisher;
 
     private ApplicationServiceImpl service;
+    private VoiceApplicationProcessor processor;
 
     @BeforeEach
     void setUp() {
-        VoiceApplicationProcessor processor = new VoiceApplicationProcessor();
+        processor = new VoiceApplicationProcessor();
+        ReflectionTestUtils.setField(processor, "relationService", org.mockito.Mockito.mock(com.approval.system.service.IUserRelationService.class));
+        var transactions = org.mockito.Mockito.mock(org.springframework.transaction.support.TransactionTemplate.class);
+        org.mockito.Mockito.lenient().doAnswer(inv -> {
+            inv.<java.util.function.Consumer<org.springframework.transaction.TransactionStatus>>getArgument(0).accept(null);
+            return null;
+        }).when(transactions).executeWithoutResult(any());
+        ReflectionTestUtils.setField(processor, "transactions", transactions);
         ReflectionTestUtils.setField(processor, "applicationMapper", applicationMapper);
         ReflectionTestUtils.setField(processor, "operationLogService",
                 ApplicationServiceTestSupport.operationLogService(operationLogMapper));
@@ -215,31 +223,43 @@ class ApplicationServiceVoiceTest {
 
     @Test
     void finishedVoiceUploadMovesDraftToPendingAndAnnouncesIt() {
-        when(applicationMapper.selectById(99L)).thenReturn(uploadingDraft());
+        when(applicationMapper.finishUpload(99L, "my-attempt")).thenReturn(1);
+        when(applicationMapper.lockById(99L)).thenReturn(uploadingDraft());
 
-        service.processVoiceApplicationAudioAsync(99L, 10L, new byte[]{1, 2}, "voice.wav", "audio/wav", 2L);
+        processor.processAudioAsync(new VoiceApplicationProcessor.Upload(99L, 10L, "my-attempt", new byte[]{1, 2}, "voice.wav", "audio/wav"));
 
-        ArgumentCaptor<Application> updated = ArgumentCaptor.forClass(Application.class);
-        verify(applicationMapper).updateById(updated.capture());
-        assertThat(updated.getValue().getStatus()).isEqualTo(ApplicationStatusEnum.PENDING.getCode());
-        assertThat(updated.getValue().getVoiceStatus()).isEqualTo(VoiceStatusEnum.READY.getCode());
+        verify(applicationMapper).finishUpload(99L, "my-attempt");
+        ArgumentCaptor<com.approval.system.entity.OperationLog> logged = ArgumentCaptor.forClass(com.approval.system.entity.OperationLog.class);
+        verify(operationLogMapper).insert(logged.capture());
+        assertThat(logged.getValue().getNewStatus()).isEqualTo(ApplicationStatusEnum.PENDING.getCode());
         verify(eventPublisher).publishEvent(new ApplicationSubmittedEvent(99L, 10L, 20L, "语音申请", false));
     }
 
     @Test
     void failedVoiceUploadKeepsDraftAndStoresOnlyAUserFacingReason() {
-        when(applicationMapper.selectById(99L)).thenReturn(uploadingDraft());
+        when(applicationMapper.lockById(99L)).thenReturn(uploadingDraft());
         when(applicationAttachmentService.uploadApplicationAttachment(eq(99L), any(byte[].class), any(), any(), anyLong()))
                 .thenThrow(new IllegalStateException("oss endpoint 10.0.0.8 refused"));
 
-        service.processVoiceApplicationAudioAsync(99L, 10L, new byte[]{1, 2}, "voice.wav", "audio/wav", 2L);
+        processor.processAudioAsync(new VoiceApplicationProcessor.Upload(99L, 10L, "my-attempt", new byte[]{1, 2}, "voice.wav", "audio/wav"));
 
-        ArgumentCaptor<Application> updated = ArgumentCaptor.forClass(Application.class);
-        verify(applicationMapper).updateById(updated.capture());
-        assertThat(updated.getValue().getStatus()).isEqualTo(ApplicationStatusEnum.DRAFT.getCode());
-        assertThat(updated.getValue().getVoiceStatus()).isEqualTo(VoiceStatusEnum.FAILED.getCode());
-        assertThat(updated.getValue().getVoiceUploadError()).isEqualTo("语音上传失败");
+        verify(applicationMapper).failUpload(99L, "my-attempt", "语音上传失败");
         verify(eventPublisher, never()).publishEvent(any(Object.class));
+    }
+
+    @Test
+    void invalidMultipartSubmissionDoesNotCreateDraftOrLog() {
+        var audio = new MockMultipartFile("file", "voice.wav", "audio/wav", new byte[0]);
+        assertThatThrownBy(() -> service.submitVoiceDraft(10L, 20L, audio))
+                .isInstanceOf(BusinessException.class).hasMessage("语音内容为空");
+        verifyNoInteractions(applicationMapper, operationLogMapper, eventPublisher);
+    }
+
+    @Test
+    void replacedAttemptCannotUploadOrAnnounce() {
+        when(applicationMapper.lockById(99L)).thenReturn(uploadingDraft());
+        processor.finishUpload(new VoiceApplicationProcessor.Upload(99L, 10L, "expired", new byte[]{1}, "a.wav", "audio/wav"));
+        verifyNoInteractions(applicationAttachmentService, operationLogMapper, eventPublisher);
     }
 
     private Application uploadingDraft() {
@@ -250,6 +270,7 @@ class ApplicationServiceVoiceTest {
                 .appType(2)
                 .title("语音申请")
                 .status(ApplicationStatusEnum.DRAFT.getCode())
+                .voiceUploadAttempt("my-attempt")
                 .voiceStatus(VoiceStatusEnum.UPLOADING.getCode())
                 .build();
     }

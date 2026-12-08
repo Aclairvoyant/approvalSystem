@@ -21,10 +21,9 @@ public interface IApplicationService extends IService<Application> {
 
     Application createVoiceApplicationDraft(Long applicantId, Long approverId);
 
-    void processVoiceApplicationAudioAsync(Long applicationId, Long applicantId, byte[] audioBytes,
-                                           String fileName, String contentType, long fileSize);
+    Application submitVoiceDraft(Long applicantId, Long approverId, MultipartFile audio);
 
-    void validateVoiceApplicationAudioUpload(Long applicationId, Long applicantId, MultipartFile audio);
+    void uploadVoiceDraft(Long applicationId, Long applicantId, MultipartFile audio);
 
     /**
      * 转写语音申请，已转写时直接返回缓存

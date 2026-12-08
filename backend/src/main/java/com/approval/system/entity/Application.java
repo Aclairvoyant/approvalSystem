@@ -70,4 +70,10 @@ public class Application {
     /** 审批人显示名，规则同上 */
     @TableField(exist = false)
     private String approverName;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String voiceUploadAttempt;
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private LocalDateTime voiceUploadClaimedAt;
 }
+

@@ -3,7 +3,7 @@
     <div class="admin-page-header">
       <div class="admin-page-heading">
         <h1 class="admin-page-title">通知记录</h1>
-        <p class="admin-page-subtitle">申请创建和审批时发出的短信、邮件、推送，以及每条的发送结果</p>
+        <p class="admin-page-subtitle">申请创建和审批时发出的短信、邮件、推送和语音通知，以及每条的发送结果</p>
       </div>
       <div class="admin-page-actions">
         <a-select v-model="notifyTypeFilter" placeholder="全部渠道" style="width: 120px" allow-clear>
@@ -121,7 +121,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import { IconRefresh } from '@arco-design/web-vue/es/icon'
 import { adminAPI, type Notification } from '@/services/api'
@@ -138,6 +138,7 @@ const modalWidth = 'min(640px, calc(100vw - 32px))'
 
 const notifications = ref<Notification[]>([])
 const loading = ref(false)
+let listRequest = 0
 const notifyTypeFilter = ref<number | undefined>(undefined)
 const sendStatusFilter = ref<number | undefined>(undefined)
 const detailVisible = ref(false)
@@ -160,6 +161,7 @@ const receiverText = (record: Notification): string => {
 }
 
 const fetchNotifications = async (): Promise<void> => {
+  const request = ++listRequest
   loading.value = true
   try {
     const page = await adminAPI.getAllNotifications({
@@ -168,17 +170,19 @@ const fetchNotifications = async (): Promise<void> => {
       sendStatus: sendStatusFilter.value,
       notifyType: notifyTypeFilter.value,
     })
+    if (request !== listRequest) return
     notifications.value = page.records || []
     pagination.value.total = page.total || 0
   } catch (error: any) {
-    Message.error(error.message || '获取通知列表失败')
+    if (request === listRequest) Message.error(error.message || '获取通知列表失败')
   } finally {
-    loading.value = false
+    if (request === listRequest) loading.value = false
   }
 }
 
 const handlePageChange = (page: number): void => {
   pagination.value.current = page
+  notifications.value = []
   fetchNotifications()
 }
 
@@ -198,10 +202,13 @@ watch([notifyTypeFilter, sendStatusFilter], ([type, status]) => {
     return
   }
   pagination.value.current = 1
+  pagination.value.total = 0
+  notifications.value = []
   fetchNotifications()
 })
 
 onMounted(fetchNotifications)
+onBeforeUnmount(() => { ++listRequest })
 </script>
 
 <style scoped>

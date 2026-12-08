@@ -34,3 +34,6 @@ build/
 
 ### macOS ###
 .DS_Store
+
+# Local deployment credentials and database backups
+/.approval/

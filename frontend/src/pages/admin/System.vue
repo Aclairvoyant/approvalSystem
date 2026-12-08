@@ -3,7 +3,7 @@
     <div class="admin-page-header">
       <div class="admin-page-heading">
         <h1 class="admin-page-title">系统配置</h1>
-        <p class="admin-page-subtitle">发件邮箱和语音大模型的运行配置；密码和密钥只显示脱敏后的结果</p>
+        <p class="admin-page-subtitle">发件邮箱和 AI 模型的运行配置；密码和密钥只显示脱敏后的结果</p>
       </div>
       <div class="admin-page-actions">
         <a-button :loading="loading" @click="fetchConfig">
@@ -28,7 +28,7 @@
             <span :class="emailReady ? 'state-ok' : 'state-todo'">{{ emailReady ? '可以发送' : '待完善：需要 SMTP 主机和授权码' }}</span>
           </div>
           <div class="summary-row">
-            <span class="summary-name">语音大模型</span>
+            <span class="summary-name">AI 模型</span>
             <span :class="voiceReady ? 'state-ok' : 'state-todo'">{{ voiceStateText }}</span>
           </div>
         </section>
@@ -85,16 +85,16 @@
             </section>
           </a-tab-pane>
 
-          <a-tab-pane key="voice" title="语音大模型">
+          <a-tab-pane key="voice" title="AI 模型">
             <section class="admin-panel admin-panel-padded settings-panel">
               <div class="settings-panel-header">
                 <div>
                   <div class="settings-title">模型服务</div>
-                  <div class="settings-subtitle">语音转文字（ASR）和整理申请内容（Chat），均为 OpenAI 兼容接口</div>
+                  <div class="settings-subtitle">ASR 用于语音转文字；Chat 用于整理申请内容和五子棋 AI 复盘</div>
                 </div>
                 <div class="key-state tabular">
                   <div>ASR {{ voiceSettings.asrApiKeyMasked || '未配置' }}</div>
-                  <div>Chat {{ voiceSettings.chatApiKeyMasked || '未配置' }}</div>
+                  <div>已保存的 Chat Key：{{ voiceSettings.chatApiKeyMasked || '未配置' }}</div>
                 </div>
               </div>
 
@@ -107,10 +107,11 @@
                     <a-select v-model="voiceForm.provider" @change="handleProviderChange">
                       <a-option value="mimo">MiMo</a-option>
                       <a-option value="deepseek">DeepSeek</a-option>
+                      <a-option value="openai">OpenAI</a-option>
                       <a-option value="openai_compatible">OpenAI 兼容</a-option>
                     </a-select>
                   </a-form-item>
-                  <a-form-item field="asrBaseUrl" label="ASR Base URL">
+                  <a-form-item field="asrBaseUrl" label="ASR Base URL" :extra="asrEndpointPreview">
                     <a-input v-model="voiceForm.asrBaseUrl" placeholder="https://api.example.com/v1" allow-clear />
                   </a-form-item>
                   <a-form-item field="asrAuthScheme" label="ASR 鉴权">
@@ -137,7 +138,14 @@
                   <a-form-item field="asrModel" label="ASR 模型">
                     <a-input v-model="voiceForm.asrModel" placeholder="mimo-v2.5-asr" allow-clear />
                   </a-form-item>
-                  <a-form-item field="chatBaseUrl" label="Chat Base URL">
+                  <a-form-item field="chatFormat" label="Chat 接入格式">
+                    <a-select v-model="voiceForm.chatFormat">
+                      <a-option v-for="option in chatFormatOptions" :key="option.value" :value="option.value">
+                        {{ option.label }}
+                      </a-option>
+                    </a-select>
+                  </a-form-item>
+                  <a-form-item field="chatBaseUrl" label="Chat Base URL" :extra="chatEndpointPreview">
                     <a-input v-model="voiceForm.chatBaseUrl" placeholder="https://api.deepseek.com/v1" allow-clear />
                   </a-form-item>
                   <a-form-item field="chatAuthScheme" label="Chat 鉴权">
@@ -162,16 +170,33 @@
                     />
                   </a-form-item>
                   <a-form-item field="chatModel" label="Chat 模型">
-                    <a-input v-model="voiceForm.chatModel" placeholder="deepseek-chat" allow-clear />
+                    <a-input v-model="voiceForm.chatModel" :placeholder="chatModelPlaceholder" allow-clear />
                   </a-form-item>
                 </div>
               </a-form>
 
-              <p class="security-note">密钥留空保存时沿用当前值；后台不会把原始密钥返回给页面。</p>
+              <p class="security-note">
+                {{ providerChanged ? '更换服务商不会沿用上一家的 Chat 密钥。' : '不更换服务商时，密钥留空会保留已保存的值。' }}语音识别使用 Chat Completions 音频输入格式（MiMo ASR）。
+                「测试」用的是表单里尚未保存的配置。
+              </p>
+
+              <div v-if="voiceTestResults.length" class="test-results">
+                <a-alert
+                  v-for="result in voiceTestResults"
+                  :key="result.target"
+                  :type="result.success ? 'success' : 'error'"
+                  :title="testResultTitle(result)"
+                  show-icon
+                >
+                  {{ result.message }}<template v-if="result.reply">；回复：{{ result.reply }}</template>
+                </a-alert>
+              </div>
 
               <div class="settings-actions">
+                <a-button :loading="testing.asr" @click="testVoiceSettings('asr')">测试语音识别</a-button>
+                <a-button :loading="testing.chat" @click="testVoiceSettings('chat')">测试 Chat 模型</a-button>
                 <a-button type="primary" :loading="savingVoice" @click="saveVoiceSettings">
-                  保存语音大模型
+                  保存 AI 模型
                 </a-button>
               </div>
             </section>
@@ -187,14 +212,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { Message } from '@arco-design/web-vue'
 import {
   adminAPI,
   type EmailSettingsResponse,
   type EmailSettingsUpdateRequest,
   type VoiceModelSettingsResponse,
-  type VoiceModelSettingsUpdateRequest
+  type VoiceModelSettingsUpdateRequest,
+  type VoiceModelTestResult
 } from '@/services/api'
 import { IconRefresh } from '@arco-design/web-vue/es/icon'
 
@@ -228,8 +254,19 @@ const voiceForm = reactive<VoiceModelSettingsUpdateRequest>({
   chatAuthScheme: 'api_key',
   chatApiKeyHeader: 'api-key',
   chatApiKey: '',
-  chatModel: ''
+  chatModel: '',
+  chatFormat: 'openai_chat'
 })
+
+type TestTarget = 'asr' | 'chat'
+
+const chatFormatOptions = [
+  { value: 'openai_chat', label: 'Chat Completions（/chat/completions）', path: '/chat/completions' },
+  { value: 'openai_responses', label: 'Responses API（/responses）', path: '/responses' }
+]
+
+const testing = reactive<Record<TestTarget, boolean>>({ asr: false, chat: false })
+const testResults = reactive<Partial<Record<TestTarget, VoiceModelTestResult>>>({})
 
 const providerDefaults: Record<string, Partial<VoiceModelSettingsUpdateRequest>> = {
   mimo: {
@@ -240,18 +277,65 @@ const providerDefaults: Record<string, Partial<VoiceModelSettingsUpdateRequest>>
     chatBaseUrl: 'https://token-plan-cn.xiaomimimo.com/v1',
     chatAuthScheme: 'api_key',
     chatApiKeyHeader: 'api-key',
-    chatModel: 'mimo-v2.5'
+    chatModel: 'mimo-v2.5',
+    chatFormat: 'openai_chat'
   },
   deepseek: {
     chatBaseUrl: 'https://api.deepseek.com/v1',
     chatAuthScheme: 'bearer',
     chatApiKeyHeader: 'Authorization',
-    chatModel: 'deepseek-chat'
+    chatModel: 'deepseek-chat',
+    chatFormat: 'openai_chat'
+  },
+  openai: {
+    chatBaseUrl: 'https://api.openai.com/v1',
+    chatAuthScheme: 'bearer',
+    chatApiKeyHeader: 'Authorization',
+    // 不预设模型名，避免填入过时的型号
+    chatModel: '',
+    chatFormat: 'openai_responses'
   },
   openai_compatible: {
     chatAuthScheme: 'bearer',
-    chatApiKeyHeader: 'Authorization'
+    chatApiKeyHeader: 'Authorization',
+    chatFormat: 'openai_chat'
   }
+}
+
+// 与后端 AiEndpoint.url 一致：去掉末尾的 /，已经是完整地址时不再重复拼接
+const endpointPreview = (baseUrl: string | undefined, path: string): string => {
+  const base = (baseUrl || '').trim().replace(/\/+$/, '')
+  if (!base) return ''
+  return `请求地址：${base.endsWith(path) ? base : base + path}`
+}
+
+const asrEndpointPreview = computed(() => endpointPreview(voiceForm.asrBaseUrl, '/chat/completions'))
+
+const chatEndpointPreview = computed(() => {
+  const option = chatFormatOptions.find((item) => item.value === voiceForm.chatFormat) || chatFormatOptions[0]
+  return endpointPreview(voiceForm.chatBaseUrl, option.path)
+})
+
+const chatModelPlaceholder = computed(() => {
+  if (voiceForm.provider === 'mimo') return 'mimo-v2.5'
+  if (voiceForm.provider === 'deepseek') return 'deepseek-chat'
+  return '填写模型名称'
+})
+
+const voiceTestResults = computed(() =>
+  (['asr', 'chat'] as TestTarget[])
+    .map((target) => testResults[target])
+    .filter((result): result is VoiceModelTestResult => Boolean(result))
+)
+
+const testResultTitle = (result: VoiceModelTestResult): string => {
+  const parts = [
+    result.target === 'asr' ? '语音识别' : 'Chat 模型',
+    result.format,
+    result.model,
+    result.latencyMs != null ? `${result.latencyMs} ms` : ''
+  ]
+  return parts.filter(Boolean).join(' · ')
 }
 
 const emailReady = computed(() => Boolean(emailSettings.value?.passwordConfigured && emailSettings.value?.host))
@@ -291,7 +375,11 @@ const asrApiKeyPlaceholder = computed(() => {
     : '输入 ASR API Key'
 })
 
+const providerChanged = computed(() => Boolean(voiceSettings.value && voiceForm.provider !== (voiceSettings.value.provider || 'mimo')))
 const chatApiKeyPlaceholder = computed(() => {
+  if (providerChanged.value) {
+    return voiceForm.provider === 'mimo' ? '输入 MiMo Key，或使用 MiMo 默认密钥（如已配置）' : '请填写新服务商的 Chat API Key'
+  }
   return voiceSettings.value?.chatApiKeyConfigured
     ? `保留当前 ${voiceSettings.value.chatApiKeyMasked || '已配置 Chat Key'}`
     : '输入 Chat API Key'
@@ -308,6 +396,8 @@ const applyEmailSettings = (settings: EmailSettingsResponse): void => {
 }
 
 const applyVoiceSettings = (settings: VoiceModelSettingsResponse): void => {
+  invalidateTest('asr')
+  invalidateTest('chat')
   voiceSettings.value = settings
   voiceForm.enabled = settings.enabled ?? true
   voiceForm.provider = settings.provider || 'mimo'
@@ -321,6 +411,7 @@ const applyVoiceSettings = (settings: VoiceModelSettingsResponse): void => {
   voiceForm.chatApiKeyHeader = settings.chatApiKeyHeader || settings.apiKeyHeader || (voiceForm.chatAuthScheme === 'bearer' ? 'Authorization' : 'api-key')
   voiceForm.chatApiKey = ''
   voiceForm.chatModel = settings.chatModel || ''
+  voiceForm.chatFormat = settings.chatFormat || 'openai_chat'
 }
 
 const fetchConfig = async (): Promise<void> => {
@@ -365,22 +456,80 @@ const saveEmailSettings = async (): Promise<void> => {
   }
 }
 
+const buildVoicePayload = (): VoiceModelSettingsUpdateRequest => ({
+  ...voiceForm,
+  asrApiKey: voiceForm.asrApiKey?.trim() || undefined,
+  chatApiKey: voiceForm.chatApiKey?.trim() || undefined
+})
+
+const checkTarget = (target: TestTarget): boolean => {
+  if (!voiceForm[`${target}Model`]?.trim()) {
+    Message.warning(target === 'asr' ? '请填写 ASR 模型' : '请填写 Chat 模型')
+    return false
+  }
+  if (target === 'chat' && providerChanged.value && voiceForm.provider !== 'mimo' && !voiceForm.chatApiKey?.trim()) {
+    Message.warning('更换服务商时，请填写新服务商的 Chat API Key')
+    return false
+  }
+  return true
+}
+
 const saveVoiceSettings = async (): Promise<void> => {
+  if (!checkTarget('asr') || !checkTarget('chat')) return
   savingVoice.value = true
 
   try {
-    const payload: VoiceModelSettingsUpdateRequest = {
-      ...voiceForm,
-      asrApiKey: voiceForm.asrApiKey?.trim() || undefined,
-      chatApiKey: voiceForm.chatApiKey?.trim() || undefined
-    }
-    const response = await adminAPI.updateVoiceSettings(payload)
+    const response = await adminAPI.updateVoiceSettings(buildVoicePayload())
     applyVoiceSettings(response)
-    Message.success('语音大模型已保存')
+    Message.success('AI 模型配置已保存')
   } catch (err: any) {
-    Message.error(err.message || '保存语音大模型失败')
+    Message.error(err.message || '保存 AI 模型配置失败')
   } finally {
     savingVoice.value = false
+  }
+}
+
+// 只发送本次测试用到的字段；另一项未填完的配置不参与预览校验。
+const testPayloads = {
+  asr: computed<VoiceModelSettingsUpdateRequest>(() => ({
+    asrBaseUrl: voiceForm.asrBaseUrl,
+    asrAuthScheme: voiceForm.asrAuthScheme,
+    asrApiKeyHeader: voiceForm.asrApiKeyHeader,
+    asrApiKey: voiceForm.asrApiKey?.trim() || undefined,
+    asrModel: voiceForm.asrModel
+  })),
+  chat: computed<VoiceModelSettingsUpdateRequest>(() => ({
+    provider: voiceForm.provider,
+    chatFormat: voiceForm.chatFormat,
+    chatBaseUrl: voiceForm.chatBaseUrl,
+    chatAuthScheme: voiceForm.chatAuthScheme,
+    chatApiKeyHeader: voiceForm.chatApiKeyHeader,
+    chatApiKey: voiceForm.chatApiKey?.trim() || undefined,
+    chatModel: voiceForm.chatModel
+  }))
+}
+const testVersion: Record<TestTarget, number> = { asr: 0, chat: 0 }
+const invalidateTest = (target: TestTarget): void => {
+  ++testVersion[target]
+  testing[target] = false
+  delete testResults[target]
+}
+watch(testPayloads.asr, () => invalidateTest('asr'), { flush: 'sync' })
+watch(testPayloads.chat, () => invalidateTest('chat'), { flush: 'sync' })
+
+const testVoiceSettings = async (target: TestTarget): Promise<void> => {
+  if (!checkTarget(target)) return
+  const version = ++testVersion[target]
+  testing[target] = true
+  delete testResults[target]
+
+  try {
+    const result = await adminAPI.testVoiceSettings(target, testPayloads[target].value)
+    if (version === testVersion[target]) testResults[target] = result
+  } catch (err: any) {
+    if (version === testVersion[target]) testResults[target] = { success: false, target, message: err.message || '测试失败' }
+  } finally {
+    if (version === testVersion[target]) testing[target] = false
   }
 }
 
@@ -392,7 +541,7 @@ const handleProviderChange = (value: unknown): void => {
   Object.assign(voiceForm, {
     ...defaults,
     provider,
-    asrApiKey: '',
+    ...(defaults.asrBaseUrl && defaults.asrBaseUrl !== voiceForm.asrBaseUrl ? { asrApiKey: '' } : {}),
     chatApiKey: ''
   })
 }
@@ -502,8 +651,16 @@ onMounted(() => {
 
 .settings-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
+  gap: 8px;
   margin-top: 18px;
+}
+
+.test-results {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
 }
 
 @media (max-width: 768px) {
@@ -527,6 +684,10 @@ onMounted(() => {
 
   .settings-form-grid {
     grid-template-columns: 1fr;
+  }
+
+  .settings-actions {
+    flex-direction: column;
   }
 
   .settings-actions .arco-btn {

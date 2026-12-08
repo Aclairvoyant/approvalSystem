@@ -127,17 +127,14 @@ import { reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { showSuccessToast, showFailToast } from 'vant'
 import { authAPI } from '@/services/api'
-import { useCountdown } from '@/composables/useCountdown'
+import { EMAIL_PATTERN, useEmailVerification } from '@/composables/useEmailVerification'
 import '@/styles/auth.css'
 
 const PHONE_PATTERN = /^1[3-9]\d{9}$/
-const EMAIL_PATTERN = /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/
 
 const router = useRouter()
 const loading = ref(false)
-const sendingCode = ref(false)
 const agreed = ref(false)
-const codeCountdown = useCountdown(60)
 
 const form = reactive({
   username: '',
@@ -149,31 +146,13 @@ const form = reactive({
   confirmPassword: '',
 })
 
-// 换了邮箱，旧验证码作废，允许立即重新发送
+const { countdown: codeCountdown, sending: sendingCode, send: sendEmailCode } = useEmailVerification(() => form.email)
+
 watch(() => form.email, () => {
-  codeCountdown.reset()
   form.emailVerificationCode = ''
 })
 
 const validateConfirmPassword = (): boolean => form.password === form.confirmPassword
-
-const sendEmailCode = async (): Promise<void> => {
-  if (!EMAIL_PATTERN.test(form.email)) {
-    showFailToast(form.email ? '邮箱格式不正确' : '请先输入邮箱')
-    return
-  }
-
-  sendingCode.value = true
-  try {
-    await authAPI.sendEmailCode(form.email)
-    showSuccessToast('验证码已发送')
-    codeCountdown.start()
-  } catch (error: any) {
-    showFailToast(error.message || '发送失败')
-  } finally {
-    sendingCode.value = false
-  }
-}
 
 const handleRegister = async (): Promise<void> => {
   if (!agreed.value) {

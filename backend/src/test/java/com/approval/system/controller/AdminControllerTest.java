@@ -2,11 +2,14 @@ package com.approval.system.controller;
 
 import com.approval.system.common.security.ActiveUserChecker;
 import com.approval.system.dto.VoiceModelSettingsResponse;
+import com.approval.system.dto.VoiceModelSettingsUpdateRequest;
+import com.approval.system.dto.VoiceModelTestResult;
 import com.approval.system.entity.User;
 import com.approval.system.service.IApplicationService;
 import com.approval.system.service.INotificationService;
 import com.approval.system.service.ISystemSettingService;
 import com.approval.system.service.IUserService;
+import com.approval.system.service.ai.AiConnectionTester;
 import com.approval.system.support.MockMvcSupport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,6 +27,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -57,6 +61,9 @@ class AdminControllerTest {
     @Mock
     private ActiveUserChecker activeUserChecker;
 
+    @Mock
+    private AiConnectionTester aiConnectionTester;
+
     private MockMvc mockMvc;
 
     @BeforeEach
@@ -67,6 +74,7 @@ class AdminControllerTest {
         ReflectionTestUtils.setField(controller, "notificationService", notificationService);
         ReflectionTestUtils.setField(controller, "systemSettingService", systemSettingService);
         ReflectionTestUtils.setField(controller, "activeUserChecker", activeUserChecker);
+        ReflectionTestUtils.setField(controller, "aiConnectionTester", aiConnectionTester);
         mockMvc = MockMvcSupport.standalone(controller);
     }
 
@@ -223,5 +231,33 @@ class AdminControllerTest {
                 .andExpect(jsonPath("$.message").value("驳回原因不能超过500个字符"));
 
         verify(applicationService, never()).adminRejectApplication(anyLong(), anyLong(), any());
+    }
+
+    @Test
+    void voiceModelTestPassesTheFormToTheTester() throws Exception {
+        loginAs(1L);
+        when(aiConnectionTester.test(eq("chat"), any(VoiceModelSettingsUpdateRequest.class)))
+                .thenReturn(VoiceModelTestResult.builder().success(false).target("chat").message("HTTP 401：bad key").build());
+
+        mockMvc.perform(post("/api/admin/settings/voice/test")
+                        .param("target", "chat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"chatFormat\":\"openai_responses\",\"chatModel\":\"gpt-test\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.success").value(false))
+                .andExpect(jsonPath("$.data.message").value("HTTP 401：bad key"));
+    }
+
+    @Test
+    void voiceModelTestRejectsUnknownTarget() throws Exception {
+        loginAs(1L);
+
+        mockMvc.perform(post("/api/admin/settings/voice/test").param("target", "tts"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value("测试对象只能是 chat 或 asr"));
+
+        verifyNoInteractions(aiConnectionTester);
     }
 }

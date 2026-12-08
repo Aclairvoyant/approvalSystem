@@ -275,7 +275,7 @@ export const useGobangStore = defineStore('gobang', () => {
   const displayWinningLine = computed(() => isReplayMode.value ? [] : winningLine.value)
 
   function applyGame(game: GobangGame): void {
-    currentGame.value = game
+    const previous = currentGame.value
 
     const rawBoardData = parseJsonValue(game.boardData)
     const boardData = getBoardData(game)
@@ -285,6 +285,9 @@ export const useGobangStore = defineStore('gobang', () => {
       normalizeBoardMatrix(boardData?.matrix) ||
       createEmptyGobangBoard()
 
+    if (previous && (previous.lastMoveId !== game.lastMoveId || previous.gameStatus !== game.gameStatus ||
+      nextBoard.some((row, r) => row.some((cell, c) => cell !== board.value[r][c])))) invalidateReplay()
+    currentGame.value = game
     board.value = cloneBoard(nextBoard)
 
     // 后端目前只返回 lastMoveId，没有坐标：没给就沿用之前的标记（棋子还在的话），或者从棋谱推算
@@ -397,10 +400,9 @@ export const useGobangStore = defineStore('gobang', () => {
         clearPlacing()
         break
       case GobangMessageType.STONE_PLACED:
+        invalidateReplay()
         applyMessageData(data)
         clearPlacing()
-        // 棋谱已经过时，复盘时会重新拉取；这里先标记，避免对局中复盘按钮一直不可用
-        replayStale = true
         break
       case GobangMessageType.UNDO_REQUESTED:
         {
@@ -427,6 +429,7 @@ export const useGobangStore = defineStore('gobang', () => {
         break
       case GobangMessageType.UNDO_RESOLVED:
         undoRequest.value = null
+        if (data?.accepted) invalidateReplay()
         applyMessageData(data)
         showToast({
           type: data?.accepted ? 'success' : 'text',
@@ -436,6 +439,7 @@ export const useGobangStore = defineStore('gobang', () => {
         break
       case GobangMessageType.PLAYER_SURRENDERED:
       case GobangMessageType.GAME_ENDED:
+        invalidateReplay()
         applyMessageData(data)
         if (currentGame.value) {
           currentGame.value.gameStatus = GobangGameStatus.FINISHED
@@ -451,7 +455,13 @@ export const useGobangStore = defineStore('gobang', () => {
     }
   }
 
-  let replayStale = false
+  let replayRevision = 0
+  function invalidateReplay(): void {
+    replayRevision++
+    replayMoves.value = []
+    replayIndex.value = 0
+    isReplayMode.value = false
+  }
 
   async function createGame(opponentUserId: number): Promise<GobangGame> {
     isLoading.value = true
@@ -505,17 +515,17 @@ export const useGobangStore = defineStore('gobang', () => {
     if (!targetGameId) return []
 
     const token = roomToken
+    const revision = replayRevision
     const moves = await gobangApi.getMoves(targetGameId)
-    if (token !== roomToken) return []
+    if (token !== roomToken || revision !== replayRevision) return []
     replayMoves.value = [...moves].sort((a, b) => a.moveNumber - b.moveNumber)
     replayIndex.value = replayMoves.value.length
-    replayStale = false
     return replayMoves.value
   }
 
   /** 对局进行中棋谱会变；需要复盘时如果有新落子就重新拉一次 */
   async function ensureReplayMoves(): Promise<GobangMove[]> {
-    if (replayStale || replayMoves.value.length === 0) {
+    if (replayMoves.value.length === 0) {
       return fetchReplayMoves()
     }
     return replayMoves.value
@@ -587,7 +597,6 @@ export const useGobangStore = defineStore('gobang', () => {
     isReviewLoading.value = false
     isReplayMode.value = false
     replayIndex.value = 0
-    replayStale = false
     clearPlacing()
   }
 

@@ -1,6 +1,7 @@
 package com.approval.system.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
@@ -34,7 +35,7 @@ public class DailyItem {
     @TableField("title")
     private String title;
 
-    @TableField("content")
+    @TableField(value = "content", updateStrategy = FieldStrategy.ALWAYS)
     private String content;
 
     @TableField("status")
@@ -43,7 +44,7 @@ public class DailyItem {
     @TableField("priority")
     private Integer priority;
 
-    @TableField("target_date")
+    @TableField(value = "target_date", updateStrategy = FieldStrategy.ALWAYS)
     private LocalDate targetDate;
 
     @TableField("completed_at")

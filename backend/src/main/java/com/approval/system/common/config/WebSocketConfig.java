@@ -1,6 +1,7 @@
 package com.approval.system.common.config;
 
 import com.approval.system.service.IGobangService;
+import com.approval.system.service.IGameService;
 import com.approval.system.service.IMahjongService;
 import com.approval.system.websocket.GameSubscriptionInterceptor;
 import com.approval.system.websocket.WebSocketHandshakeInterceptor;
@@ -27,6 +28,9 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     private IGobangService gobangService;
 
     @Autowired
+    private IGameService gameService;
+
+    @Autowired
     private IMahjongService mahjongService;
 
     /**
@@ -51,8 +55,8 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     @Override
     public void configureClientInboundChannel(ChannelRegistration registration) {
-        // 绑定连接用户（麻将手牌按用户推送），并校验五子棋、麻将房间的订阅权限
-        registration.interceptors(new GameSubscriptionInterceptor(gobangService, mahjongService));
+        // 绑定连接用户（麻将手牌按用户推送），并校验房间指令与订阅权限
+        registration.interceptors(new GameSubscriptionInterceptor(gameService, gobangService, mahjongService));
     }
 
     /**

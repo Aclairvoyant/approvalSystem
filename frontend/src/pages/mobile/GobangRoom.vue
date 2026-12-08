@@ -331,7 +331,7 @@ const replaySummary = computed(() => {
 
 const reviewSourceText = computed(() => {
   if (!gobangStore.aiReview) return ''
-  return isMimoReviewSource(gobangStore.aiReview.source) ? 'MiMo 复盘' : '本地复盘'
+  return isAiReviewSource(gobangStore.aiReview.source) ? 'AI 复盘' : '本地复盘'
 })
 
 const reviewSeverityClass = computed(() => {
@@ -401,7 +401,8 @@ watch(
 
 watch(
   () => gobangStore.replayMoves.length,
-  () => {
+  length => {
+    if (!length) isReplayPlaying.value = false
     buildReplayTimeline()
   }
 )
@@ -441,11 +442,14 @@ function buildReplayTimeline(): void {
   })
 }
 
+let roomActive = true
 async function initRoom(): Promise<void> {
   try {
     await gobangStore.enterGameRoom(gameId.value)
+    if (!roomActive) return
     buildReplayTimeline()
   } catch (error: any) {
+    if (!roomActive) return
     showToast({ type: 'fail', message: error.message || '加载五子棋失败' })
     router.replace('/mobile/game')
   }
@@ -584,7 +588,7 @@ async function handleResultReplay(): Promise<void> {
 
 async function handleAiReview(): Promise<void> {
   if (!await ensureFreshReplayMoves()) return
-  if (isMimoReviewSource(gobangStore.aiReview?.source)) {
+  if (isAiReviewSource(gobangStore.aiReview?.source)) {
     showToast({ message: 'AI复盘已生成', position: 'top' })
     return
   }
@@ -594,15 +598,15 @@ async function handleAiReview(): Promise<void> {
     await showConfirmDialog({
       title: 'AI复盘',
       message: hasLocalReview
-        ? '当前只有本地复盘，将调用 MiMo 模型重新分析本局棋谱，确认生成吗？'
-        : '将调用 MiMo 模型分析本局棋谱，确认生成吗？',
+        ? '当前只有本地复盘，将调用 AI 模型重新分析本局棋谱，确认生成吗？'
+        : '将调用 AI 模型分析本局棋谱，确认生成吗？',
       confirmButtonText: '生成',
       cancelButtonText: '稍后'
     })
     const review = await gobangStore.fetchAiReview(gameId.value)
     if (!review) return
-    if (!isMimoReviewSource(review.source)) {
-      showToast({ message: 'MiMo 暂不可用，已展示本地复盘', position: 'top' })
+    if (!isAiReviewSource(review.source)) {
+      showToast({ message: 'AI 模型暂不可用，已展示本地复盘', position: 'top' })
     }
     if (!gobangStore.isReplayMode) {
       gobangStore.startReplay()
@@ -662,8 +666,10 @@ function suggestionLabel(point: GobangAiPoint): string {
   return '建议点'
 }
 
-function isMimoReviewSource(source: unknown): boolean {
-  return String(source || '').toLowerCase() === 'mimo'
+// 除本地启发式复盘外都是大模型复盘：新数据为 ai，历史数据为 mimo
+function isAiReviewSource(source: unknown): boolean {
+  const value = String(source || '').toLowerCase()
+  return value !== '' && value !== 'heuristic'
 }
 
 function normalizeRate(value: unknown): number | null {
@@ -727,6 +733,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  roomActive = false
   replayTimeline?.kill()
   replayTimeline = null
   media?.revert()
