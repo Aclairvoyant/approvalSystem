@@ -20,4 +20,10 @@ public interface ISystemSettingService {
     VoiceModelSettingsResponse updateVoiceModelSettings(VoiceModelSettingsUpdateRequest request, Long updatedBy);
 
     EffectiveVoiceModelSettings getEffectiveVoiceModelSettings();
+
+    /**
+     * 把未保存的表单合并到当前配置上，返回保存后会生效的配置，不写库（用于后台"测试连接"）。
+     * Key 留空时沿用已保存的 Key。
+     */
+    EffectiveVoiceModelSettings previewVoiceModelSettings(VoiceModelSettingsUpdateRequest request);
 }

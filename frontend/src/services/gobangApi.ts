@@ -42,7 +42,7 @@ export interface GobangAiMoveInsight {
 
 export interface GobangAiReview {
   gameId: number
-  source: 'mimo' | 'heuristic' | string
+  source: 'ai' | 'mimo' | 'heuristic' | string
   overview?: string | null
   insights: GobangAiMoveInsight[]
   generatedAt?: string | null
@@ -68,6 +68,7 @@ export interface GobangGame {
   whitePlayerName?: string | null
   whitePlayerAvatar?: string | null
   currentTurn: number
+  lastMoveId?: number | null
   gameStatus: GobangGameStatus | number
   winnerId?: number | null
   board?: GobangCell[][]

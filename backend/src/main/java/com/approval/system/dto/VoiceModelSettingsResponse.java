@@ -35,6 +35,9 @@ public class VoiceModelSettingsResponse {
 
     private String chatModel;
 
+    /** 文本模型接入格式，见 ChatApiFormat，例如 openai_chat / openai_responses */
+    private String chatFormat;
+
     private Boolean chatApiKeyConfigured;
 
     private String chatApiKeyMasked;

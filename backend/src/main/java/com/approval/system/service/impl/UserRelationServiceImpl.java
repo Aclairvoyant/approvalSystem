@@ -25,6 +25,8 @@ public class UserRelationServiceImpl extends ServiceImpl<UserRelationMapper, Use
             throw BusinessException.badRequest("不能添加自己为对象");
         }
 
+        lockPair(userId, targetUserId);
+
         // 检查当前用户是否已有活跃的对象关系
         if (this.getOne(establishedRelationOf(userId)) != null) {
             throw BusinessException.conflict("您已经有对象了，无法添加新的对象关系");
@@ -57,6 +59,7 @@ public class UserRelationServiceImpl extends ServiceImpl<UserRelationMapper, Use
     public void acceptRelationRequest(Long userId, Long targetUserId) {
         // 只有被邀请的一方能接受：申请必须由 targetUserId 发起、还在申请中，且当前用户不是发起人。
         // 发起人拿对方 ID 调用时也查得到这一行，所以必须校验 requesterId，否则可以自己接受自己的申请。
+        lockPair(userId, targetUserId);
         UserRelation relation = this.getOne(relationBetween(targetUserId, userId));
         if (relation == null
                 || !RelationTypeEnum.PENDING.is(relation.getRelationType())
@@ -70,6 +73,10 @@ public class UserRelationServiceImpl extends ServiceImpl<UserRelationMapper, Use
             throw BusinessException.conflict("您已经有对象了，无法接受新的对象关系");
         }
 
+        if (this.getOne(establishedRelationOf(targetUserId)) != null) {
+            throw BusinessException.conflict("对方已经有对象了，无法接受新的对象关系");
+        }
+
         // 一段关系只存一行，接受后把这一行标记为已互为对象
         relation.setRelationType(RelationTypeEnum.ESTABLISHED.getCode());
         relation.setUpdatedAt(LocalDateTime.now());
@@ -81,6 +88,7 @@ public class UserRelationServiceImpl extends ServiceImpl<UserRelationMapper, Use
     public void rejectRelationRequest(Long userId, Long targetUserId) {
         // 只处理申请中的行：被邀请方拒绝，或发起人撤回自己的申请（两种都只影响当前用户参与的这一行）。
         // 已建立的关系不能通过"拒绝"删掉，解除关系走 deleteRelation。
+        lockPair(userId, targetUserId);
         UserRelation relation = this.getOne(relationBetween(targetUserId, userId));
         if (relation == null || !RelationTypeEnum.PENDING.is(relation.getRelationType())) {
             throw BusinessException.notFound("申请不存在");
@@ -129,7 +137,24 @@ public class UserRelationServiceImpl extends ServiceImpl<UserRelationMapper, Use
     @Override
     @Transactional
     public void deleteRelation(Long userId, Long relatedUserId) {
+        lockPair(userId, relatedUserId);
         this.remove(relationBetween(userId, relatedUserId));
+    }
+
+    private void lockPair(Long first, Long second) {
+        if (baseMapper.lockMember(Math.min(first, second)) == null
+                || baseMapper.lockMember(Math.max(first, second)) == null) {
+            throw BusinessException.notFound("用户不存在");
+        }
+    }
+
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void requireActiveRelation(Long first, Long second) {
+        lockPair(first, second);
+        if (!isRelated(first, second)) {
+            throw BusinessException.forbidden("双方尚未建立对象关系");
+        }
     }
 
     /**

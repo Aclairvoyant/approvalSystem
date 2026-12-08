@@ -178,18 +178,17 @@ public class AuthController {
             @Valid @RequestBody ChangeEmailRequest request) {
         String newEmail = request.getNewEmail();
 
-        // 验证邮箱验证码
-        if (!emailService.verifyCode(newEmail, request.getVerificationCode())) {
-            throw BusinessException.badRequest("验证码错误或已过期");
-        }
-
-        // 验证密码
         requireUser(userId);
         if (!userService.verifyPassword(userId, request.getPassword())) {
             throw BusinessException.badRequest("密码错误");
         }
 
-        userService.updateEmail(userId, newEmail);
+        if (!emailService.verifyCode(newEmail, request.getVerificationCode())) {
+            throw BusinessException.badRequest("验证码错误或已过期");
+        }
+        if (!userService.updateEmail(userId, newEmail)) {
+            throw BusinessException.conflict("邮箱更新失败，请刷新后重试");
+        }
 
         User updatedUser = requireUser(userId);
         updatedUser.setPassword(null);

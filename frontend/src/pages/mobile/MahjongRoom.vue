@@ -1052,16 +1052,19 @@ watch(() => store.isOwner && store.isWaiting, (owner) => {
   if (owner && !partner.value) void loadPartner()
 }, { immediate: true })
 
+let roomActive = true
 onMounted(async () => {
   try {
     await store.enterRoom(gameId.value)
   } catch (error: any) {
+    if (!roomActive) return
     showToast({ type: 'fail', message: error.message || '加载麻将房间失败' })
     router.replace('/mobile/game')
   }
 })
 
 onUnmounted(() => {
+  roomActive = false
   timers.forEach(timer => clearTimeout(timer))
   store.leaveRoomView()
 })

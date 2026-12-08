@@ -28,7 +28,7 @@
         plain
         icon="volume-o"
         native-type="button"
-        :disabled="!recordingSupport.supported"
+        :disabled="!recordingSupport.supported || voiceConverting || !!submitting"
         @click="startRecording"
       >
         {{ voiceReply.blob.value ? '重录语音' : '语音回复' }}
@@ -39,14 +39,21 @@
         :max-count="1"
         :max-size="MAX_FILE_SIZE"
         accept="audio/*,.wav,.mp3,.m4a,.aac,.webm,.ogg"
+        result-type="file"
         :after-read="handleVoiceFileRead"
+        :disabled="!!submitting"
+        @oversize="onOversize"
         :preview-image="false"
       >
         <van-button size="small" plain icon="music-o" native-type="button" :loading="voiceConverting">上传音频</van-button>
       </van-uploader>
     </div>
 
-    <div v-if="voiceReply.url.value" class="voice-reply">
+    <div v-if="voiceConverting" class="voice-reply" role="status">
+      <van-loading size="16px">正在处理音频</van-loading>
+      <button type="button" class="remove-voice" @click="clearVoiceReply">取消</button>
+    </div>
+    <div v-else-if="voiceReply.url.value" class="voice-reply">
       <audio :src="voiceReply.url.value" controls preload="none"></audio>
       <button type="button" class="remove-voice" @click="clearVoiceReply">删除</button>
     </div>
@@ -54,10 +61,10 @@
     <p v-if="!recordingSupport.supported" class="hint">{{ recordingSupport.message }}，可以上传音频代替录音。</p>
 
     <div class="m-actions decision">
-      <van-button plain type="danger" :loading="submitting === 'reject'" :disabled="!!submitting" @click="decide('reject')">
+      <van-button plain type="danger" :loading="submitting === 'reject'" :disabled="!!submitting || voiceConverting || showRecorder" @click="decide('reject')">
         驳回
       </van-button>
-      <van-button type="primary" :loading="submitting === 'approve'" :disabled="!!submitting" @click="decide('approve')">
+      <van-button type="primary" :loading="submitting === 'approve'" :disabled="!!submitting || voiceConverting || showRecorder" @click="decide('approve')">
         通过
       </van-button>
     </div>
@@ -80,8 +87,8 @@ import { ref } from 'vue'
 import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
 import { applicationAPI, attachmentAPI } from '@/services/api'
 import { useVoiceRecorder } from '@/composables/useVoiceRecorder'
-import { useBlobUrl } from '@/composables/useBlobUrl'
-import { getRecordingSupportStatus, normalizeAudioBlobToWav } from '@/utils/wavRecorder'
+import { useVoiceAttachment } from '@/composables/useVoiceAttachment'
+import { getRecordingSupportStatus } from '@/utils/wavRecorder'
 import VoiceRecorderPopup from './VoiceRecorderPopup.vue'
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024
@@ -92,13 +99,14 @@ const emit = defineEmits<{ done: [] }>()
 
 const comment = ref('')
 const files = ref<any[]>([])
-const voiceFiles = ref<any[]>([])
-const voiceConverting = ref(false)
 const submitting = ref<'approve' | 'reject' | null>(null)
 const showRecorder = ref(false)
 
 const recordingSupport = getRecordingSupportStatus()
-const voiceReply = useBlobUrl()
+const {
+  audio: voiceReply, files: voiceFiles, converting: voiceConverting,
+  read: handleVoiceFileRead, clear: clearVoiceReply, setRecording,
+} = useVoiceAttachment()
 const recorder = useVoiceRecorder({
   maxSeconds: MAX_RECORD_SECONDS,
   onLimit: () => void finishRecording(),
@@ -131,8 +139,7 @@ async function finishRecording(): Promise<void> {
       showFailToast('录音太短，请重新录制')
       return
     }
-    voiceReply.set(audio)
-    voiceFiles.value = []
+    setRecording(audio)
   } catch (error: any) {
     showFailToast(error?.message || '录音处理失败')
   } finally {
@@ -140,38 +147,9 @@ async function finishRecording(): Promise<void> {
   }
 }
 
-function clearVoiceReply(): void {
-  voiceReply.clear()
-  voiceFiles.value = []
-}
-
-async function handleVoiceFileRead(fileItem: any): Promise<void> {
-  const item = Array.isArray(fileItem) ? fileItem[0] : fileItem
-  const file = item?.file as File | undefined
-  if (!file) return
-  if (!file.type.startsWith('audio/') && !/\.(wav|mp3|m4a|aac|mp4|webm|ogg)$/i.test(file.name)) {
-    voiceFiles.value = []
-    showFailToast('请选择音频文件')
-    return
-  }
-
-  voiceConverting.value = true
-  item.status = 'uploading'
-  item.message = '处理中'
-  try {
-    voiceReply.set(await normalizeAudioBlobToWav(file))
-    item.status = 'done'
-    item.message = ''
-  } catch (error: any) {
-    item.status = 'failed'
-    item.message = '处理失败'
-    showFailToast(error?.message || '音频处理失败')
-  } finally {
-    voiceConverting.value = false
-  }
-}
-
 async function decide(type: 'approve' | 'reject'): Promise<void> {
+  if (voiceConverting.value || submitting.value || showRecorder.value) return
+  submitting.value = type
   try {
     await showConfirmDialog({
       title: type === 'approve' ? '通过这条申请？' : '驳回这条申请？',
@@ -180,10 +158,10 @@ async function decide(type: 'approve' | 'reject'): Promise<void> {
       confirmButtonColor: type === 'approve' ? 'var(--accent)' : 'var(--danger)',
     })
   } catch {
+    submitting.value = null
     return
   }
 
-  submitting.value = type
   const payload = { approvalDetail: comment.value.trim() || undefined }
   const audio = voiceReply.blob.value || undefined
   try {

@@ -2,7 +2,6 @@ package com.approval.system.service.impl;
 
 import com.approval.system.common.exception.BusinessException;
 import com.approval.system.common.enums.TaskStatusEnum;
-import com.approval.system.entity.GameTask;
 import com.approval.system.entity.GameTaskRecord;
 import com.approval.system.mapper.GameTaskRecordMapper;
 import com.approval.system.service.IGameTaskRecordService;
@@ -64,58 +63,29 @@ public class GameTaskRecordServiceImpl extends ServiceImpl<GameTaskRecordMapper,
     @Override
     @Transactional
     public void completeTask(Long recordId, Long userId, String completionNote) {
-        GameTaskRecord record = this.getById(recordId);
-
-        if (record == null) {
-            throw BusinessException.notFound("任务记录不存在");
-        }
-
-        if (!record.getTaskStatus().equals(TaskStatusEnum.IN_PROGRESS.getCode())) {
-            throw BusinessException.badRequest("任务已完成或已放弃");
-        }
-
-        // 验证是否是任务执行者
-        if (!record.getExecutorPlayerId().equals(userId)) {
-            throw BusinessException.forbidden("只有任务执行者可以完成任务");
-        }
-
-        record.setTaskStatus(TaskStatusEnum.COMPLETED.getCode());
-        record.setCompletionNote(completionNote);
-        record.setCompletedAt(LocalDateTime.now());
-
-        this.updateById(record);
-
-        log.info("任务完成: recordId={}, userId={}", recordId, userId);
+        finishTask(recordId, userId, TaskStatusEnum.COMPLETED, completionNote);
     }
 
     @Override
     @Transactional
     public void abandonTask(Long recordId, Long userId) {
-        GameTaskRecord record = this.getById(recordId);
+        finishTask(recordId, userId, TaskStatusEnum.ABANDONED, null);
+    }
 
-        if (record == null) {
-            throw BusinessException.notFound("任务记录不存在");
-        }
-
-        if (!record.getTaskStatus().equals(TaskStatusEnum.IN_PROGRESS.getCode())) {
-            throw BusinessException.badRequest("任务已完成或已放弃");
-        }
-
-        // 验证是否是任务执行者
+    private void finishTask(Long recordId, Long userId, TaskStatusEnum status, String note) {
+        GameTaskRecord record = getById(recordId);
+        if (record == null) throw BusinessException.notFound("任务记录不存在");
         if (!record.getExecutorPlayerId().equals(userId)) {
-            throw BusinessException.forbidden("只有任务执行者可以放弃任务");
+            throw BusinessException.forbidden("只有任务执行者可以操作");
         }
-
-        record.setTaskStatus(TaskStatusEnum.ABANDONED.getCode());
-        record.setCompletedAt(LocalDateTime.now());
-
-        this.updateById(record);
-
-        log.info("任务放弃: recordId={}, userId={}", recordId, userId);
+        if (baseMapper.finishActive(recordId, userId, status.getCode(), note) != 1) {
+            throw BusinessException.conflict("任务已结束或超时");
+        }
     }
 
     @Override
     public List<GameTaskRecord> getGameTaskRecords(Long gameId) {
+        baseMapper.expireForGame(gameId);
         QueryWrapper<GameTaskRecord> queryWrapper = new QueryWrapper<>();
         queryWrapper.eq("game_id", gameId);
         queryWrapper.orderByDesc("created_at");
@@ -125,6 +95,7 @@ public class GameTaskRecordServiceImpl extends ServiceImpl<GameTaskRecordMapper,
 
     @Override
     public GameTaskRecord getCurrentTask(Long gameId) {
+        baseMapper.expireForGame(gameId);
         QueryWrapper<GameTaskRecord> queryWrapper = new QueryWrapper<>();
         queryWrapper.eq("game_id", gameId);
         queryWrapper.eq("task_status", TaskStatusEnum.IN_PROGRESS.getCode());
@@ -135,26 +106,6 @@ public class GameTaskRecordServiceImpl extends ServiceImpl<GameTaskRecordMapper,
     @Override
     @Transactional
     public void checkTaskTimeout(Long recordId) {
-        GameTaskRecord record = this.getById(recordId);
-
-        if (record == null || !record.getTaskStatus().equals(TaskStatusEnum.IN_PROGRESS.getCode())) {
-            return;
-        }
-
-        // 获取任务的时间限制
-        GameTask task = gameTaskService.getById(record.getTaskId());
-        if (task == null || task.getTimeLimit() == null) {
-            return;
-        }
-
-        // 检查是否超时
-        LocalDateTime deadline = record.getCreatedAt().plusSeconds(task.getTimeLimit());
-        if (LocalDateTime.now().isAfter(deadline)) {
-            record.setTaskStatus(TaskStatusEnum.TIMEOUT.getCode());
-            record.setCompletedAt(LocalDateTime.now());
-            this.updateById(record);
-
-            log.info("任务超时: recordId={}", recordId);
-        }
+        baseMapper.expireRecord(recordId);
     }
 }

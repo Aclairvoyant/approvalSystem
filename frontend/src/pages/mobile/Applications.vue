@@ -70,9 +70,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { closeToast, showConfirmDialog, showFailToast, showLoadingToast, showSuccessToast } from 'vant'
+import { closeToast, showConfirmDialog, showFailToast, showLoadingToast, showSuccessToast, showToast } from 'vant'
 import { applicationAPI, relationAPI, type Application, type UserRelation } from '@/services/api'
 import { usePagedList } from '@/composables/usePagedList'
 import { normalizeAudioBlobToWav } from '@/utils/wavRecorder'
@@ -109,10 +109,12 @@ const visibleApplications = computed(() => list.value.filter(app => !hiddenIds.v
 const uploadingIds = reactive(new Set<number>())
 const voiceRetryBlobs = new Map<number, Blob>()
 
+let countRequest = 0
 async function loadPendingCount(): Promise<void> {
+  const request = ++countRequest
   try {
     const page = await applicationAPI.getMyApplications({ pageNum: 1, pageSize: 1, status: ApplicationStatus.PENDING })
-    pendingCount.value = page.total || 0
+    if (request === countRequest) pendingCount.value = page.total || 0
   } catch {
     // 角标只是提示，失败时保持原值
   }
@@ -153,18 +155,49 @@ function canRetryVoice(app: Application): boolean {
   return app.voiceStatus === VoiceStatus.FAILED || app.voiceStatus === VoiceStatus.UPLOADING
 }
 
+let pageActive = true
+onBeforeUnmount(() => { pageActive = false })
+
+// POST 只表示服务器收到音频；OSS 上传和草稿状态转换在后台完成。
+async function waitForVoiceProcessing(id: number): Promise<'ready' | 'failed' | 'pending'> {
+  let delay = 800
+  let failures = 0
+  while (pageActive) {
+    try {
+      const detail = await applicationAPI.getApplicationDetail(id)
+      if (detail.voiceStatus === VoiceStatus.FAILED) return 'failed'
+      if (detail.status !== ApplicationStatus.DRAFT || detail.voiceStatus === VoiceStatus.READY) return 'ready'
+      failures = 0
+    } catch {
+      if (++failures >= 3) break
+    }
+    if (!pageActive) break
+    await new Promise(resolve => setTimeout(resolve, delay))
+    delay = Math.min(delay * 2, 15000)
+  }
+  return 'pending'
+}
+
 async function uploadVoiceAudio(applicationId: number, audio: Blob): Promise<void> {
   voiceRetryBlobs.set(applicationId, audio)
   uploadingIds.add(applicationId)
   try {
     await applicationAPI.uploadVoiceApplicationAudio(applicationId, audio)
-    voiceRetryBlobs.delete(applicationId)
-    showSuccessToast('语音已上传')
+    const result = await waitForVoiceProcessing(applicationId)
+    if (!pageActive) return
+    if (result === 'failed') {
+      showFailToast('语音处理失败，可以左滑重传')
+    } else if (result === 'ready') {
+      voiceRetryBlobs.delete(applicationId)
+      showSuccessToast('语音已上传')
+    } else {
+      showToast('暂未确认处理结果，请稍后下拉刷新')
+    }
   } catch (e: any) {
-    showFailToast(e.message || '语音上传失败，可以左滑重传')
+    if (pageActive) showFailToast(e.message || '语音上传失败，可以左滑重传')
   } finally {
     uploadingIds.delete(applicationId)
-    refresh()
+    if (pageActive) void refreshAll()
   }
 }
 

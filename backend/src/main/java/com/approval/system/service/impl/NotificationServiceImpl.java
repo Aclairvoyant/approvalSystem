@@ -1,5 +1,6 @@
 package com.approval.system.service.impl;
 
+import com.alibaba.fastjson2.JSON;
 import com.approval.system.common.enums.NotifyTypeEnum;
 import com.approval.system.common.enums.SendStatusEnum;
 import com.approval.system.common.utils.SmsUtils;
@@ -7,7 +8,8 @@ import com.approval.system.entity.Notification;
 import com.approval.system.mapper.NotificationMapper;
 import com.approval.system.service.IEmailService;
 import com.approval.system.service.INotificationService;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.approval.system.service.IVoiceNotificationService;
+import com.approval.system.service.notification.ApplicationDelivery;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,154 +17,117 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
-import java.util.List;
 
 @Slf4j
 @Service
 public class NotificationServiceImpl extends ServiceImpl<NotificationMapper, Notification> implements INotificationService {
+    static final int MAX_ATTEMPTS = 4;
+    private static final int LEASE_MINUTES = 10;
 
-    @Autowired
-    private SmsUtils smsUtils;
-
-    @Autowired
-    private IEmailService emailService;
+    @Autowired private SmsUtils smsUtils;
+    @Autowired private IEmailService emailService;
+    @Autowired private IVoiceNotificationService voiceService;
 
     @Override
     @Async
     public void sendSmsNotification(Long applicationId, Long userId, String phone, String title, String content) {
-        try {
-            // 创建通知并直接包含 phone
-            Notification notification = Notification.builder()
-                    .applicationId(applicationId)
-                    .notifyUserId(userId)
-                    .notifyType(NotifyTypeEnum.SMS.getCode())
-                    .notifyTitle(title)
-                    .notifyContent(content)
-                    .phone(phone)
-                    .sendStatus(SendStatusEnum.PENDING.getCode())
-                    .createdAt(LocalDateTime.now())
-                    .build();
-            this.save(notification);
-
-            boolean success = smsUtils.sendSms(phone, title, content);
-
-            if (success) {
-                notification.setSendStatus(SendStatusEnum.SENT.getCode());
-                notification.setSentAt(LocalDateTime.now());
-            } else {
-                notification.setSendStatus(SendStatusEnum.FAILED.getCode());
-                notification.setSendError("短信发送失败");
-            }
-
-            this.updateById(notification);
-        } catch (Exception e) {
-            log.error("发送短信通知异常，userId: {}, phone: {}", userId, phone, e);
-        }
+        start(record(applicationId, userId, NotifyTypeEnum.SMS.getCode(), title, content, phone, null));
     }
 
     @Override
     @Async
     public void sendEmailNotification(Long applicationId, Long userId, String email, String title, String content) {
-        try {
-            // 创建通知并直接包含 email
-            Notification notification = Notification.builder()
-                    .applicationId(applicationId)
-                    .notifyUserId(userId)
-                    .notifyType(NotifyTypeEnum.EMAIL.getCode())
-                    .notifyTitle(title)
-                    .notifyContent(content)
-                    .email(email)
-                    .sendStatus(SendStatusEnum.PENDING.getCode())
-                    .createdAt(LocalDateTime.now())
-                    .build();
-            this.save(notification);
+        start(record(applicationId, userId, NotifyTypeEnum.EMAIL.getCode(), title, content, null, email));
+    }
 
-            boolean success = emailService.sendEmail(email, title, content);
+    @Override
+    public boolean deliverApplicationNotification(Notification notification, ApplicationDelivery template) {
+        notification.setDeliveryPayload(JSON.toJSONString(template));
+        return start(notification);
+    }
 
-            if (success) {
-                notification.setSendStatus(SendStatusEnum.SENT.getCode());
-                notification.setSentAt(LocalDateTime.now());
-            } else {
-                notification.setSendStatus(SendStatusEnum.FAILED.getCode());
-                notification.setSendError("邮件发送失败");
-            }
-
-            this.updateById(notification);
-        } catch (Exception e) {
-            log.error("发送邮件通知异常，userId: {}, email: {}", userId, email, e);
-        }
+    private boolean start(Notification n) {
+        // Reserve the initial attempt when inserting, before the scheduler can see the row.
+        n.setAttemptCount(1);
+        n.setSendStatus(SendStatusEnum.PENDING.getCode());
+        n.setNotifyTitle(limitTitle(n.getNotifyTitle()));
+        baseMapper.insertClaimed(n, LEASE_MINUTES);
+        return finishDelivery(n, 1);
     }
 
     @Override
     public void processPendingNotifications() {
-        LambdaQueryWrapper<Notification> queryWrapper = new LambdaQueryWrapper<Notification>()
-                .eq(Notification::getSendStatus, SendStatusEnum.PENDING.getCode())
-                .le(Notification::getCreatedAt, LocalDateTime.now());
-
-        List<Notification> notifications = this.list(queryWrapper);
-
-        notifications.forEach(notification -> {
-            try {
-                boolean success = false;
-                if (notification.getNotifyType().equals(NotifyTypeEnum.SMS.getCode())) {
-                    success = smsUtils.sendSms(notification.getPhone(), notification.getNotifyTitle(), notification.getNotifyContent());
-                } else if (notification.getNotifyType().equals(NotifyTypeEnum.EMAIL.getCode())) {
-                    success = emailService.sendEmail(notification.getEmail(), notification.getNotifyTitle(), notification.getNotifyContent());
-                }
-
-                if (success) {
-                    notification.setSendStatus(SendStatusEnum.SENT.getCode());
-                    notification.setSentAt(LocalDateTime.now());
-                } else {
-                    notification.setSendStatus(SendStatusEnum.FAILED.getCode());
-                    notification.setSendError("通知发送失败");
-                }
-                this.updateById(notification);
-            } catch (Exception e) {
-                log.error("处理待发送通知失败，notificationId: {}", notification.getId(), e);
-                notification.setSendStatus(SendStatusEnum.FAILED.getCode());
-                notification.setSendError(e.getMessage());
-                this.updateById(notification);
+        baseMapper.expireFinalAttempt(MAX_ATTEMPTS);
+        for (Notification n : baseMapper.findDue(MAX_ATTEMPTS)) {
+            int previous = n.getAttemptCount();
+            if (baseMapper.claim(n.getId(), previous, LEASE_MINUTES) == 1) {
+                finishDelivery(n, previous + 1);
             }
-        });
+        }
+    }
+
+    private boolean finishDelivery(Notification n, int attempt) {
+        boolean success = false;
+        try {
+            success = deliver(n);
+        } catch (RuntimeException e) {
+            log.warn("通知发送异常，notificationId: {}, attempt: {}", n.getId(), attempt, e);
+        }
+        boolean retry = !success && attempt < MAX_ATTEMPTS;
+        SendStatusEnum status = success ? SendStatusEnum.SENT : retry ? SendStatusEnum.PENDING : SendStatusEnum.FAILED;
+        baseMapper.finish(n.getId(), attempt, status.getCode(), success ? null : "通知发送失败",
+                retry ? 1 << (attempt - 1) : null);
+        return success;
+    }
+
+    private boolean deliver(Notification n) {
+        NotifyTypeEnum channel = NotifyTypeEnum.getByCode(n.getNotifyType());
+        if (n.getDeliveryPayload() == null) {
+            if (channel == NotifyTypeEnum.EMAIL) return emailService.sendEmail(n.getEmail(), n.getNotifyTitle(), n.getNotifyContent());
+            if (channel == NotifyTypeEnum.SMS) return smsUtils.sendSms(n.getPhone(), n.getNotifyTitle(), n.getNotifyContent());
+            return false;
+        }
+        ApplicationDelivery t = JSON.parseObject(n.getDeliveryPayload(), ApplicationDelivery.class);
+        if (channel == NotifyTypeEnum.VOICE && t.kind() == ApplicationDelivery.Kind.SUBMITTED) {
+            return voiceService.notifyApproverNewApplication(n.getPhone(), t.applicant(), t.title());
+        }
+        if (channel != NotifyTypeEnum.EMAIL) return false;
+        return switch (t.kind()) {
+            case SUBMITTED -> emailService.sendApplicationNotification(n.getEmail(), t.applicant(), t.title(), n.getApplicationId());
+            case APPROVED -> emailService.sendApprovalNotification(n.getEmail(), t.applicant(), t.approver(), t.title(), t.detail(), n.getApplicationId());
+            case REJECTED -> emailService.sendRejectionNotification(n.getEmail(), t.applicant(), t.approver(), t.title(), t.detail(), n.getApplicationId());
+        };
+    }
+
+    private static Notification record(Long applicationId, Long userId, Integer type,
+                                       String title, String content, String phone, String email) {
+        return Notification.builder().applicationId(applicationId).notifyUserId(userId).notifyType(type)
+                .notifyTitle(limitTitle(title)).notifyContent(content).phone(phone).email(email)
+                .attemptCount(0).sendStatus(SendStatusEnum.PENDING.getCode()).createdAt(LocalDateTime.now()).build();
+    }
+
+    static String limitTitle(String title) {
+        return title == null || title.codePointCount(0, title.length()) <= 255 ? title
+                : title.substring(0, title.offsetByCodePoints(0, 255));
     }
 
     @Override
-    public Notification createNotification(Long applicationId, Long userId, Integer notifyType, String title, String content, String phone, String email) {
-        Notification notification = Notification.builder()
-                .applicationId(applicationId)
-                .notifyUserId(userId)
-                .notifyType(notifyType)
-                .notifyTitle(title)
-                .notifyContent(content)
-                .phone(phone)
-                .email(email)
-                .sendStatus(SendStatusEnum.PENDING.getCode())
-                .createdAt(LocalDateTime.now())
-                .build();
-
-        this.save(notification);
-        return notification;
+    public Notification createNotification(Long applicationId, Long userId, Integer type, String title,
+                                           String content, String phone, String email) {
+        Notification n = record(applicationId, userId, type, title, content, phone, email);
+        save(n);
+        return n;
     }
 
     @Override
-    public Notification createSentNotification(Long applicationId, Long userId, Integer notifyType,
-                                              String title, String content, String phone, String email, boolean success) {
-        Notification notification = Notification.builder()
-                .applicationId(applicationId)
-                .notifyUserId(userId)
-                .notifyType(notifyType)
-                .notifyTitle(title)
-                .notifyContent(content)
-                .phone(phone)
-                .email(email)
-                .sendStatus(success ? SendStatusEnum.SENT.getCode() : SendStatusEnum.FAILED.getCode())
-                .sentAt(success ? LocalDateTime.now() : null)
-                .sendError(success ? null : "发送失败")
-                .createdAt(LocalDateTime.now())
-                .build();
-
-        this.save(notification);
-        return notification;
+    public Notification createSentNotification(Long applicationId, Long userId, Integer type, String title,
+                                               String content, String phone, String email, boolean success) {
+        Notification n = record(applicationId, userId, type, title, content, phone, email);
+        n.setAttemptCount(1);
+        n.setSendStatus(success ? SendStatusEnum.SENT.getCode() : SendStatusEnum.FAILED.getCode());
+        n.setSentAt(success ? LocalDateTime.now() : null);
+        n.setSendError(success ? null : "发送失败");
+        save(n);
+        return n;
     }
 }

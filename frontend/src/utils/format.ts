@@ -65,16 +65,15 @@ export function todayValue(): string {
 }
 
 /** 每年重复（repeatType === 1）的日期取下一次出现的日子，否则就是原日期 */
-export function nextOccurrence(date: string, repeatType?: number): Date {
+export function nextOccurrence(date: string, repeatType?: number, today = startOfToday()): Date {
   const base = parseLocalDate(date)
   if (repeatType !== 1) return base
 
-  const today = startOfToday()
-  const next = new Date(today.getFullYear(), base.getMonth(), base.getDate())
-  if (next < today) {
-    next.setFullYear(next.getFullYear() + 1)
-  }
-  return next
+  // 从原始月日计算每一年：平年 2 月 28 日，闰年恢复为 2 月 29 日。
+  const inYear = (year: number) => dayjs(base).year(year).toDate()
+  const year = today.getFullYear()
+  const next = inYear(year)
+  return next < today ? inYear(year + 1) : next
 }
 
 /** 距今天还有多少个自然日，过去为负数 */

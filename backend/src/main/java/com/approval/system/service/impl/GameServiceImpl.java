@@ -7,6 +7,8 @@ import com.approval.system.dto.GameResponse;
 import com.approval.system.dto.GameTaskResponse;
 import com.approval.system.entity.Game;
 import com.approval.system.entity.GameMove;
+import com.approval.system.entity.GameTaskRecord;
+import com.approval.system.service.IGameTaskRecordService;
 import com.approval.system.entity.User;
 import com.approval.system.mapper.GameMapper;
 import com.approval.system.mapper.GameMoveMapper;
@@ -46,6 +48,9 @@ public class GameServiceImpl extends ServiceImpl<GameMapper, Game> implements IG
 
     @Autowired
     private IGameTaskService gameTaskService;
+
+    @Autowired
+    private IGameTaskRecordService taskRecordService;
 
     private final Random random = new Random();
 
@@ -113,7 +118,7 @@ public class GameServiceImpl extends ServiceImpl<GameMapper, Game> implements IG
     @Override
     @Transactional
     public GameResponse updateTaskPositions(Long gameId, Long userId, List<Integer> taskPositions) {
-        Game game = getGameById(gameId);
+        Game game = lockGame(gameId);
 
         // 只有房主可以修改任务位置
         if (!game.getPlayer1Id().equals(userId)) {
@@ -151,7 +156,7 @@ public class GameServiceImpl extends ServiceImpl<GameMapper, Game> implements IG
         // 查找游戏
         QueryWrapper<Game> queryWrapper = new QueryWrapper<>();
         queryWrapper.eq("game_code", gameCode);
-        queryWrapper.eq("game_status", GameStatusEnum.WAITING.getCode());
+        queryWrapper.eq("game_status", GameStatusEnum.WAITING.getCode()).last("FOR UPDATE");
         Game game = this.getOne(queryWrapper);
 
         if (game == null) {
@@ -185,6 +190,7 @@ public class GameServiceImpl extends ServiceImpl<GameMapper, Game> implements IG
         game.setPlayer2Id(userId);
         game.setGameStatus(GameStatusEnum.PLAYING.getCode());
         game.setStartedAt(LocalDateTime.now());
+        game.setLastMoveTime(game.getStartedAt());
         game.setUpdatedAt(LocalDateTime.now());
         game.setTaskPositions(taskPositions);
         game.setTaskAssignments(taskAssignments);
@@ -198,6 +204,7 @@ public class GameServiceImpl extends ServiceImpl<GameMapper, Game> implements IG
     }
 
     @Override
+    @Transactional
     public Integer rollDice(Long gameId, Long userId) {
         Game game = getGameById(gameId);
 
@@ -220,7 +227,8 @@ public class GameServiceImpl extends ServiceImpl<GameMapper, Game> implements IG
         boolean recorded = this.update(new UpdateWrapper<Game>()
                 .set("last_dice_result", diceResult)
                 .set("last_move_time", LocalDateTime.now())
-                .eq("id", gameId)
+                .eq("id", gameId).eq("current_turn", game.getCurrentTurn())
+                .eq("game_status", GameStatusEnum.PLAYING.getCode())
                 .isNull("last_dice_result"));
         if (!recorded) {
             throw BusinessException.badRequest("已经掷过骰子了，请先移动棋子");
@@ -243,6 +251,12 @@ public class GameServiceImpl extends ServiceImpl<GameMapper, Game> implements IG
     @Override
     @Transactional
     public GameResponse movePiece(Long gameId, Long userId, Integer pieceIndex) {
+        return movePieceWithResult(gameId, userId, pieceIndex).game();
+    }
+
+    @Override
+    @Transactional
+    public MoveResult movePieceWithResult(Long gameId, Long userId, Integer pieceIndex) {
         Game game = getGameById(gameId);
 
         // 验证游戏状态
@@ -292,7 +306,8 @@ public class GameServiceImpl extends ServiceImpl<GameMapper, Game> implements IG
         // 用掉这次骰子：带上原点数做条件，同一次骰子不能被并发的两步棋各用一次
         boolean consumed = this.update(new UpdateWrapper<Game>()
                 .set("last_dice_result", null)
-                .eq("id", gameId)
+                .eq("id", gameId).eq("current_turn", game.getCurrentTurn())
+                .eq("game_status", GameStatusEnum.PLAYING.getCode())
                 .eq("last_dice_result", diceResult));
         if (!consumed) {
             throw BusinessException.badRequest("请先掷骰子");
@@ -346,14 +361,17 @@ public class GameServiceImpl extends ServiceImpl<GameMapper, Game> implements IG
             game.setPlayer2Pieces(playerPieces);
         }
 
-        // 检查是否触发任务
-        Long triggeredTaskId = null;
-        if (chessEngine.isTaskTriggerPosition(newPosition)) {
-            // 随机选择一个任务
-            var task = gameTaskService.getRandomTask(null);
+        List<Integer> taskPositions = gameResponse.getTaskPositions();
+        GameTaskResponse task = null;
+        GameTaskRecord record = null;
+        if (taskPositions.contains(newPosition)) {
+            Object assigned = game.getTaskAssignments() == null ? null
+                    : game.getTaskAssignments().get(String.valueOf(newPosition));
+            task = assigned instanceof Number number ? gameTaskService.getTaskById(number.longValue())
+                    : gameTaskService.getRandomTask(null);
             if (task != null) {
-                triggeredTaskId = task.getId();
-                log.info("触发任务: position={}, taskId={}", newPosition, triggeredTaskId);
+                Long executor = playerNumber == 1 ? game.getPlayer2Id() : game.getPlayer1Id();
+                record = taskRecordService.triggerTask(gameId, task.getId(), userId, executor, newPosition);
             }
         }
 
@@ -367,7 +385,7 @@ public class GameServiceImpl extends ServiceImpl<GameMapper, Game> implements IG
                 .fromPosition(fromPosition)
                 .toPosition(newPosition)
                 .capturedPieceIndex(capturedPieceIndex)
-                .taskId(triggeredTaskId)
+                .taskId(record == null ? null : record.getTaskId())
                 .createdAt(LocalDateTime.now())
                 .build();
         gameMoveMapper.insert(move);
@@ -377,6 +395,14 @@ public class GameServiceImpl extends ServiceImpl<GameMapper, Game> implements IG
             game.setCurrentTurn(game.getCurrentTurn() == 1 ? 2 : 1);
         }
 
+        gameResponse.setPlayer1Pieces(game.getPlayer1Pieces());
+        gameResponse.setPlayer2Pieces(game.getPlayer2Pieces());
+        Long winnerId = chessEngine.determineWinner(gameResponse);
+        if (winnerId != null) {
+            game.setWinnerId(winnerId);
+            game.setGameStatus(GameStatusEnum.FINISHED.getCode());
+            game.setEndedAt(LocalDateTime.now());
+        }
         game.setLastMoveTime(LocalDateTime.now());
         game.setUpdatedAt(LocalDateTime.now());
         this.updateById(game);
@@ -384,7 +410,11 @@ public class GameServiceImpl extends ServiceImpl<GameMapper, Game> implements IG
         log.info("移动棋子: gameId={}, userId={}, piece={}, from={}, to={}",
                 gameId, userId, pieceIndex, fromPosition, newPosition);
 
-        return convertToResponse(game);
+        gameResponse.setGameStatus(game.getGameStatus());
+        gameResponse.setEndedAt(game.getEndedAt());
+        gameResponse.setWinnerId(winnerId);
+        gameResponse.setCurrentTurn(game.getCurrentTurn());
+        return new MoveResult(gameResponse, fromPosition, newPosition, task, record);
     }
 
     @Override
@@ -403,6 +433,7 @@ public class GameServiceImpl extends ServiceImpl<GameMapper, Game> implements IG
                 .set("last_dice_result", null)
                 .set("last_move_time", LocalDateTime.now())
                 .eq("id", gameId)
+                .eq("game_status", GameStatusEnum.PLAYING.getCode())
                 .eq("current_turn", currentTurn)
                 .eq("last_dice_result", diceResult));
         if (!passed) {
@@ -446,7 +477,7 @@ public class GameServiceImpl extends ServiceImpl<GameMapper, Game> implements IG
     @Override
     @Transactional
     public void endGame(Long gameId, Long winnerId) {
-        Game game = getGameById(gameId);
+        Game game = lockGame(gameId);
 
         game.setGameStatus(GameStatusEnum.FINISHED.getCode());
         game.setWinnerId(winnerId);
@@ -481,15 +512,14 @@ public class GameServiceImpl extends ServiceImpl<GameMapper, Game> implements IG
 
     @Override
     public void updateLastMoveTime(Long gameId) {
-        Game game = getGameById(gameId);
-        game.setLastMoveTime(LocalDateTime.now());
-        this.updateById(game);
+        this.update(new UpdateWrapper<Game>().eq("id", gameId)
+                .eq("game_status", GameStatusEnum.PLAYING.getCode()).set("last_move_time", LocalDateTime.now()));
     }
 
     @Override
     @Transactional
     public void cancelGame(Long gameId, Long userId) {
-        Game game = getGameById(gameId);
+        Game game = lockGame(gameId);
 
         // 只有房主可以取消等待中的游戏
         if (!game.getPlayer1Id().equals(userId)) {
@@ -510,7 +540,7 @@ public class GameServiceImpl extends ServiceImpl<GameMapper, Game> implements IG
     @Override
     @Transactional
     public void forceEndGame(Long gameId, Long userId) {
-        Game game = getGameById(gameId);
+        Game game = lockGame(gameId);
 
         // 只有房主可以强制结束游戏
         if (!game.getPlayer1Id().equals(userId)) {
@@ -539,6 +569,12 @@ public class GameServiceImpl extends ServiceImpl<GameMapper, Game> implements IG
         if (game == null) {
             throw BusinessException.notFound("游戏不存在");
         }
+        return game;
+    }
+
+    private Game lockGame(Long gameId) {
+        Game game = getOne(new QueryWrapper<Game>().eq("id", gameId).last("FOR UPDATE"));
+        if (game == null) throw BusinessException.notFound("游戏不存在");
         return game;
     }
 

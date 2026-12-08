@@ -1,6 +1,9 @@
 package com.approval.system.service;
 
+import com.approval.system.common.exception.BusinessException;
 import com.approval.system.dto.GameResponse;
+import com.approval.system.dto.GameTaskResponse;
+import com.approval.system.entity.GameTaskRecord;
 import com.approval.system.entity.Game;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.IService;
@@ -42,6 +45,11 @@ public interface IGameService extends IService<Game> {
      */
     GameResponse movePiece(Long gameId, Long userId, Integer pieceIndex);
 
+    record MoveResult(GameResponse game, int fromPosition, int toPosition,
+                      GameTaskResponse task, GameTaskRecord taskRecord) {}
+
+    MoveResult movePieceWithResult(Long gameId, Long userId, Integer pieceIndex);
+
     /**
      * 掷出的点数没有棋子能走：清空骰子并把回合交给对方。
      * 已经交出去了（重复调用）时返回 null
@@ -72,6 +80,12 @@ public interface IGameService extends IService<Game> {
      * 验证玩家权限（是否是游戏中的玩家）
      */
     boolean validateGamePlayer(Long gameId, Long userId);
+
+    default void requireGamePlayer(Long gameId, Long userId) {
+        if (!validateGamePlayer(gameId, userId)) {
+            throw BusinessException.forbidden("您不是这场游戏的参与者");
+        }
+    }
 
     /**
      * 游戏心跳（更新最后操作时间）

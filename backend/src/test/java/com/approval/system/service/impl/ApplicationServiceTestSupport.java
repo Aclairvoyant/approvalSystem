@@ -28,6 +28,7 @@ final class ApplicationServiceTestSupport {
                                                      ApplicationEventPublisher eventPublisher) {
         ApplicationServiceImpl service = new ApplicationServiceImpl();
         ReflectionTestUtils.setField(service, "baseMapper", applicationMapper);
+        ReflectionTestUtils.setField(service, "relationService", org.mockito.Mockito.mock(com.approval.system.service.IUserRelationService.class));
         ReflectionTestUtils.setField(service, "userMapper", userMapper);
         ReflectionTestUtils.setField(service, "operationLogService", operationLogService(operationLogMapper));
         ReflectionTestUtils.setField(service, "voiceApplicationProcessor", voiceApplicationProcessor);

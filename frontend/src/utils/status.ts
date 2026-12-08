@@ -63,6 +63,7 @@ export const NOTIFY_TYPE_OPTIONS = [
   { value: 1, text: '短信' },
   { value: 2, text: '邮件' },
   { value: 3, text: 'App 推送' },
+  { value: 4, text: '语音' },
 ]
 
 export function notifyTypeText(type?: number): string {

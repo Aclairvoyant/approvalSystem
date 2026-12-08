@@ -18,6 +18,7 @@ CREATE TABLE users (
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   INDEX idx_username (username),
+  UNIQUE KEY uk_users_email (email),
   INDEX idx_phone (phone)
 ) COMMENT='用户表';
 
@@ -51,6 +52,8 @@ CREATE TABLE applications (
   voice_transcript LONGTEXT COMMENT '语音申请ASR转写文本',
   voice_status TINYINT NOT NULL DEFAULT 0 COMMENT '语音上传状态: 0=none,1=uploading,2=ready,3=failed',
   voice_upload_error VARCHAR(500) COMMENT '语音上传失败信息',
+  voice_upload_attempt CHAR(36) NULL,
+  voice_upload_claimed_at DATETIME NULL,
   status TINYINT DEFAULT 1 COMMENT '申请状态：1=待审批，2=已批准，3=已驳回，4=草稿',
   reject_reason VARCHAR(500) COMMENT '驳回原因',
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -69,19 +72,23 @@ CREATE TABLE notifications (
   id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '通知ID',
   application_id BIGINT NOT NULL COMMENT '申请ID',
   notify_user_id BIGINT NOT NULL COMMENT '接收通知的用户ID',
-  notify_type TINYINT NOT NULL COMMENT '通知方式：1=短信，2=邮件，3=APP推送',
+  notify_type TINYINT NOT NULL COMMENT '通知方式：1=短信，2=邮件，3=APP推送，4=语音',
   notify_title VARCHAR(255) COMMENT '通知标题',
   notify_content LONGTEXT COMMENT '通知内容',
   phone VARCHAR(20) COMMENT '接收的手机号',
   email VARCHAR(100) COMMENT '接收的邮箱',
   send_status TINYINT DEFAULT 1 COMMENT '发送状态：1=待发送，2=已发送，3=发送失败',
   send_error VARCHAR(500) COMMENT '发送失败原因',
+  attempt_count INT NOT NULL DEFAULT 0,
+  next_attempt_at DATETIME NULL,
+  delivery_payload TEXT NULL,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   sent_at DATETIME COMMENT '发送时间',
   FOREIGN KEY (application_id) REFERENCES applications(id) ON DELETE CASCADE,
   FOREIGN KEY (notify_user_id) REFERENCES users(id) ON DELETE CASCADE,
   INDEX idx_notify_user_id (notify_user_id),
   INDEX idx_send_status (send_status),
+  INDEX idx_notification_due (send_status, next_attempt_at, id),
   INDEX idx_created_at (created_at)
 ) COMMENT='通知记录表';
 
@@ -197,7 +204,7 @@ CREATE TABLE game_tasks (
   title VARCHAR(255) NOT NULL COMMENT '任务标题',
   description TEXT COMMENT '任务描述',
   requirement TEXT COMMENT '完成要求',
-  time_limit INT COMMENT '完成时限（分钟）',
+  time_limit INT COMMENT '完成时限（秒；0 或 NULL 不限时）',
   points INT DEFAULT 10 COMMENT '任务积分',
   is_active TINYINT DEFAULT 1 COMMENT '是否启用：1=启用，0=禁用',
   usage_count INT DEFAULT 0 COMMENT '被使用次数',
@@ -429,11 +436,76 @@ INSERT INTO game_tasks (task_type, category, difficulty, title, description, req
 (1, 'intimate', 2, '亲吻对方的额头', '温柔的爱意表达', '轻轻亲吻对方的额头', 15),
 (1, 'intimate', 3, '计划一次约会', '用心准备美好时光', '详细说出约会的时间、地点和活动安排', 20);
 
--- ============================================
--- 数据库升级脚本（用于已有数据库）
--- ============================================
+-- 创建申请评论表
+CREATE TABLE IF NOT EXISTS `application_comments` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '评论ID',
+    `application_id` BIGINT NOT NULL COMMENT '申请ID',
+    `user_id` BIGINT NOT NULL COMMENT '评论人ID',
+    `content` TEXT NOT NULL COMMENT '评论内容',
+    `parent_id` BIGINT DEFAULT NULL COMMENT '父评论ID（用于回复评论）',
+    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `updated_at` DATETIME DEFAULT NULL COMMENT '更新时间',
+    `deleted_at` DATETIME DEFAULT NULL COMMENT '软删除时间',
+    PRIMARY KEY (`id`),
+    KEY `idx_application_id` (`application_id`),
+    KEY `idx_user_id` (`user_id`),
+    KEY `idx_parent_id` (`parent_id`),
+    KEY `idx_created_at` (`created_at`),
+    CONSTRAINT `fk_comment_application` FOREIGN KEY (`application_id`) REFERENCES `applications` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_comment_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='申请评论表';
+CREATE TABLE IF NOT EXISTS `daily_items` (
+  `id` BIGINT PRIMARY KEY AUTO_INCREMENT,
+  `creator_id` BIGINT NOT NULL,
+  `partner_id` BIGINT NULL,
+  `item_type` TINYINT NOT NULL DEFAULT 1 COMMENT '1=todo,2=shopping,3=date_plan,4=promise',
+  `title` VARCHAR(255) NOT NULL,
+  `content` TEXT NULL,
+  `status` TINYINT NOT NULL DEFAULT 1 COMMENT '1=pending,2=completed,3=archived',
+  `priority` TINYINT NOT NULL DEFAULT 1 COMMENT '1=normal,2=important',
+  `target_date` DATE NULL,
+  `completed_at` DATETIME NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX `idx_daily_creator` (`creator_id`),
+  INDEX `idx_daily_partner` (`partner_id`),
+  INDEX `idx_daily_status_date` (`status`, `target_date`),
+  CONSTRAINT `fk_daily_creator` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_daily_partner` FOREIGN KEY (`partner_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
+);
 
--- 为games表添加任务配置字段（如果不存在）
-use approval_system;
-ALTER TABLE games ADD COLUMN task_positions JSON COMMENT '自定义任务位置数组，如 [5,10,15,20,25]';
-ALTER TABLE games ADD COLUMN task_assignments JSON COMMENT '任务位置分配映射，如 {"5":1,"10":3}';
+CREATE TABLE IF NOT EXISTS `couple_events` (
+  `id` BIGINT PRIMARY KEY AUTO_INCREMENT,
+  `creator_id` BIGINT NOT NULL,
+  `partner_id` BIGINT NULL,
+  `event_type` TINYINT NOT NULL DEFAULT 1 COMMENT '1=anniversary,2=birthday,3=date,4=custom',
+  `title` VARCHAR(255) NOT NULL,
+  `event_date` DATE NOT NULL,
+  `repeat_type` TINYINT NOT NULL DEFAULT 1 COMMENT '0=none,1=yearly',
+  `remind_days_before` INT NOT NULL DEFAULT 1,
+  `note` TEXT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX `idx_events_creator` (`creator_id`),
+  INDEX `idx_events_partner` (`partner_id`),
+  INDEX `idx_events_date` (`event_date`),
+  CONSTRAINT `fk_events_creator` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_events_partner` FOREIGN KEY (`partner_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS `application_templates` (
+  `id` BIGINT PRIMARY KEY AUTO_INCREMENT,
+  `creator_id` BIGINT NOT NULL,
+  `partner_id` BIGINT NULL,
+  `title` VARCHAR(255) NOT NULL,
+  `description` TEXT NOT NULL,
+  `remark` VARCHAR(500) NULL,
+  `shared` TINYINT(1) NOT NULL DEFAULT 0,
+  `usage_count` INT NOT NULL DEFAULT 0,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX `idx_templates_creator` (`creator_id`),
+  INDEX `idx_templates_partner_shared` (`partner_id`, `shared`),
+  CONSTRAINT `fk_templates_creator` FOREIGN KEY (`creator_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_templates_partner` FOREIGN KEY (`partner_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
+);

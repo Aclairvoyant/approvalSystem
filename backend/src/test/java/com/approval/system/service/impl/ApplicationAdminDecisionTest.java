@@ -70,7 +70,7 @@ class ApplicationAdminDecisionTest {
     @Test
     void adminCanApproveApplicationAssignedToSomeoneElse() {
         Application application = pendingApplication();
-        when(applicationMapper.selectById(10L)).thenReturn(application);
+        when(applicationMapper.lockById(10L)).thenReturn(application);
 
         service.adminApproveApplication(10L, ADMIN_ID, "管理员批准");
 
@@ -86,7 +86,7 @@ class ApplicationAdminDecisionTest {
 
     @Test
     void adminApprovePublishesDecisionEventSoTheApplicantIsNotified() {
-        when(applicationMapper.selectById(10L)).thenReturn(pendingApplication());
+        when(applicationMapper.lockById(10L)).thenReturn(pendingApplication());
 
         service.adminApproveApplication(10L, ADMIN_ID, "管理员批准");
 
@@ -96,7 +96,7 @@ class ApplicationAdminDecisionTest {
 
     @Test
     void adminRejectStoresReasonLogsAdminAndPublishesDecisionEvent() {
-        when(applicationMapper.selectById(10L)).thenReturn(pendingApplication());
+        when(applicationMapper.lockById(10L)).thenReturn(pendingApplication());
 
         service.adminRejectApplication(10L, ADMIN_ID, "信息不完整");
 
@@ -117,7 +117,7 @@ class ApplicationAdminDecisionTest {
     void adminCannotDecideApplicationThatIsNoLongerPending() {
         Application application = pendingApplication();
         application.setStatus(ApplicationStatusEnum.APPROVED.getCode());
-        when(applicationMapper.selectById(10L)).thenReturn(application);
+        when(applicationMapper.lockById(10L)).thenReturn(application);
 
         assertThatThrownBy(() -> service.adminRejectApplication(10L, ADMIN_ID, "迟到的驳回"))
                 .isInstanceOf(BusinessException.class)
@@ -128,7 +128,7 @@ class ApplicationAdminDecisionTest {
 
     @Test
     void regularApproveStillRequiresTheAssignedApprover() {
-        when(applicationMapper.selectById(10L)).thenReturn(pendingApplication());
+        when(applicationMapper.lockById(10L)).thenReturn(pendingApplication());
 
         assertThatThrownBy(() -> service.approveApplication(10L, ADMIN_ID, "不是我的申请"))
                 .isInstanceOf(BusinessException.class)

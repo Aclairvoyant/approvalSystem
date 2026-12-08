@@ -60,7 +60,7 @@
     <div class="history-section">
       <div class="section-title">
         <span>{{ historyTitle }}</span>
-        <van-tabs v-model:active="activeTab" shrink @change="loadGames">
+        <van-tabs v-model:active="activeTab" shrink @change="loadGames()">
           <van-tab title="进行中" :name="2" />
           <van-tab title="已结束" :name="3" />
           <van-tab title="全部" :name="0" />
@@ -68,7 +68,7 @@
       </div>
 
       <van-pull-refresh v-model="refreshing" @refresh="onRefresh">
-        <van-empty v-if="displayGames.length === 0 && !loading" class="m-empty" description="还没有对局记录" />
+        <van-empty v-if="displayGames.length === 0 && !loading && !historyError" class="m-empty" description="还没有对局记录" />
 
         <div
           v-for="game in displayGames"
@@ -119,6 +119,9 @@
         </div>
 
         <van-loading v-if="loading" class="list-loading" size="24" />
+        <van-button v-else-if="historyError || hasMore" block plain @click="loadGames(nextPage)">
+          {{ historyError ? '加载失败，点击重试' : '加载更多' }}
+        </van-button>
       </van-pull-refresh>
     </div>
 
@@ -198,18 +201,19 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { closeToast, showLoadingToast, showToast } from 'vant'
-import { relationAPI, type GameInfo } from '@/services/api'
+import { gameApi, relationAPI, type GameInfo } from '@/services/api'
 import { formatMonthDayTime } from '@/utils/format'
 import UserAvatar from '@/components/UserAvatar.vue'
 import { GameStatus, useGameStore } from '@/store/modules/game'
 import { useGobangStore } from '@/store/modules/gobang'
 import { useMahjongStore } from '@/store/modules/mahjong'
-import { GobangGameStatus, type GobangGame } from '@/services/gobangApi'
+import { gobangApi, GobangGameStatus, type GobangGame } from '@/services/gobangApi'
 import {
   DEFAULT_CAP_POINTS,
   MAHJONG_CAP_OPTIONS,
   MAHJONG_MODE_OPTIONS,
   MahjongRoomStatus,
+  mahjongApi,
   type MahjongMode,
   type MahjongRoom
 } from '@/services/mahjongApi'
@@ -243,9 +247,10 @@ const GAME_LABELS: Record<GameKind, string> = {
 
 const selectedGame = ref<GameKind>('flight')
 const activeTab = ref(2)
-const flightGames = ref<GameInfo[]>([])
-const gobangGames = ref<GobangGame[]>([])
-const mahjongGames = ref<MahjongRoom[]>([])
+const displayGames = ref<LobbyGame[]>([])
+const nextPage = ref(1)
+const hasMore = ref(false)
+const historyError = ref(false)
 
 const mahjongMode = ref<MahjongMode>('QIAOMA')
 const mahjongSeats = ref(4)
@@ -279,10 +284,6 @@ const joinLabel = computed(() => {
   return selectedGame.value === 'flight' ? '输入飞行棋房间号' : '输入五子棋房间号'
 })
 const historyTitle = computed(() => `${selectedGameLabel.value}记录`)
-const displayGames = computed<LobbyGame[]>(() => {
-  if (selectedGame.value === 'mahjong') return mahjongGames.value
-  return selectedGame.value === 'flight' ? flightGames.value : gobangGames.value
-})
 
 const partnerColumns = computed(() => {
   return partnerList.value.map(partner => ({
@@ -387,24 +388,35 @@ function formatTime(time: string): string {
 }
 
 let loadRequest = 0
-async function loadGames(): Promise<void> {
+async function loadGames(page = 1): Promise<void> {
   // 快速切换游戏或筛选时，只采用最后一次请求的结果
+  if (page > 1 && (loading.value || page !== nextPage.value)) return
   const id = ++loadRequest
+  if (page === 1) {
+    displayGames.value = []
+    nextPage.value = 1
+    hasMore.value = false
+  }
+  historyError.value = false
   loading.value = true
   try {
     const status = activeTab.value === 0 ? undefined : activeTab.value
-    if (selectedGame.value === 'mahjong') {
-      await mahjongStore.fetchHistory(status)
-      if (id === loadRequest) mahjongGames.value = mahjongStore.history
-    } else if (selectedGame.value === 'flight') {
-      await gameStore.fetchGameHistory(status)
-      if (id === loadRequest) flightGames.value = gameStore.gameHistory
-    } else {
-      await gobangStore.fetchGameHistory(status)
-      if (id === loadRequest) gobangGames.value = gobangStore.gameHistory
-    }
+    const result = selectedGame.value === 'mahjong'
+      ? await mahjongApi.listRooms(status, page, 20)
+      : selectedGame.value === 'flight'
+        ? await gameApi.getUserGames(status, page)
+        : await gobangApi.getUserGames(status, page)
+    if (id !== loadRequest) return
+    const records = Array.isArray(result) ? result : result.records
+    displayGames.value = [...displayGames.value, ...records]
+    nextPage.value = page + 1
+    hasMore.value = !Array.isArray(result) && records.length > 0 &&
+      (page < result.pages || displayGames.value.length < result.total)
   } catch (error: any) {
-    if (id === loadRequest) showToast({ type: 'fail', message: error.message || '加载失败' })
+    if (id === loadRequest) {
+      historyError.value = true
+      showToast({ type: 'fail', message: error.message || '加载失败' })
+    }
   } finally {
     if (id === loadRequest) loading.value = false
   }

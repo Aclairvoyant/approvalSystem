@@ -47,6 +47,7 @@ class UserRelationServiceImplTest {
 
     @BeforeEach
     void setUp() {
+        when(userRelationMapper.lockMember(org.mockito.ArgumentMatchers.anyLong())).thenAnswer(call -> call.getArgument(0));
         service = new UserRelationServiceImpl();
         ReflectionTestUtils.setField(service, "baseMapper", userRelationMapper);
     }

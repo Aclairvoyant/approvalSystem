@@ -72,8 +72,9 @@ public class CoupleEventServiceImpl extends ServiceImpl<CoupleEventMapper, Coupl
     @Override
     public List<CoupleEvent> listVisibleEvents(Long userId) {
         List<CoupleEvent> events = this.list(visibleQuery(userId));
+        LocalDate today = LocalDate.now();
         return events.stream()
-                .sorted(Comparator.comparing(this::nextOccurrence))
+                .sorted(Comparator.comparing(event -> nextOccurrence(event, today)))
                 .collect(Collectors.toList());
     }
 
@@ -91,9 +92,12 @@ public class CoupleEventServiceImpl extends ServiceImpl<CoupleEventMapper, Coupl
 
     private java.util.stream.Stream<CoupleEvent> upcomingEvents(Long userId, int days) {
         LocalDate today = LocalDate.now();
-        LocalDate until = LocalDate.now().plusDays(days);
+        LocalDate until = today.plusDays(days);
         return listVisibleEvents(userId).stream()
-                .filter(event -> !nextOccurrence(event).isBefore(today) && !nextOccurrence(event).isAfter(until));
+                .filter(event -> {
+                    LocalDate next = nextOccurrence(event, today);
+                    return !next.isBefore(today) && !next.isAfter(until);
+                });
     }
 
     @Override
@@ -136,13 +140,13 @@ public class CoupleEventServiceImpl extends ServiceImpl<CoupleEventMapper, Coupl
         return partnerId;
     }
 
-    private LocalDate nextOccurrence(CoupleEvent event) {
+    static LocalDate nextOccurrence(CoupleEvent event, LocalDate today) {
         LocalDate date = event.getEventDate();
         if (!RepeatTypeEnum.YEARLY.is(event.getRepeatType())) {
             return date;
         }
-        LocalDate next = date.withYear(LocalDate.now().getYear());
-        return next.isBefore(LocalDate.now()) ? next.plusYears(1) : next;
+        LocalDate next = date.withYear(today.getYear());
+        return next.isBefore(today) ? date.withYear(today.getYear() + 1) : next;
     }
 
     private Integer defaultNumber(Integer value, Integer fallback) {

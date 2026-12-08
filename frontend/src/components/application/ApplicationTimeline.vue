@@ -37,7 +37,7 @@
               <p class="timeline-text">{{ reply.content }}</p>
             </li>
           </ul>
-          <div class="comment-actions">
+          <div v-if="!item.comment.deleted" class="comment-actions">
             <button type="button" class="text-btn" @click="emit('reply', item.comment)">回复</button>
             <button
               v-if="item.comment.userId === currentUserId"

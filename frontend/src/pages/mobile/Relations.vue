@@ -91,7 +91,6 @@
           placeholder="对方的用户名或手机号"
           shape="round"
           @search="handleSearch"
-          @update:model-value="searched = false"
         />
 
         <div v-if="searching" class="sheet-state">
@@ -119,7 +118,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
 import { relationAPI, type SearchUserResult, type UserRelation } from '@/services/api'
@@ -136,6 +135,7 @@ const relationsList = usePagedList<UserRelation>((pageNum, pageSize) =>
 const pendingList = usePagedList<UserRelation>((pageNum, pageSize) =>
   relationAPI.getPendingRequests({ pageNum, pageSize })
 )
+onMounted(pendingList.load)
 
 const showAddDialog = ref(false)
 const searchKeyword = ref('')
@@ -145,11 +145,20 @@ const searching = ref(false)
 const sending = ref(false)
 const handlingId = ref<number | null>(null)
 const handlingAction = ref<'accept' | 'reject' | null>(null)
+let searchVersion = 0
+
+function invalidateSearch(): void {
+  searchVersion++
+  searchResult.value = null
+  searching.value = false
+  sending.value = false
+  searched.value = false
+}
+watch([searchKeyword, showAddDialog], invalidateSearch, { flush: 'sync' })
+onBeforeUnmount(invalidateSearch)
 
 const openAdd = (): void => {
   searchKeyword.value = ''
-  searchResult.value = null
-  searched.value = false
   showAddDialog.value = true
 }
 
@@ -160,32 +169,39 @@ const handleSearch = async (): Promise<void> => {
     return
   }
 
+  invalidateSearch()
+  const version = searchVersion
   searching.value = true
-  searchResult.value = null
   try {
-    searchResult.value = await relationAPI.searchUser(keyword)
+    const result = await relationAPI.searchUser(keyword)
+    if (version === searchVersion) searchResult.value = result
   } catch (error: any) {
-    if (error.message !== '未找到该用户') {
+    if (version === searchVersion && error.message !== '未找到该用户') {
       showFailToast(error.message || '搜索失败')
     }
   } finally {
-    searching.value = false
-    searched.value = true
+    if (version === searchVersion) {
+      searching.value = false
+      searched.value = true
+    }
   }
 }
 
 const sendRequest = async (): Promise<void> => {
-  if (!searchResult.value) return
+  const result = searchResult.value
+  if (!result || sending.value) return
+  const version = searchVersion
 
   sending.value = true
   try {
-    await relationAPI.initiateRelation(searchResult.value.id)
+    await relationAPI.initiateRelation(result.id)
+    if (version !== searchVersion) return
     showSuccessToast('请求已发送')
     showAddDialog.value = false
   } catch (error: any) {
-    showFailToast(error.message || '发送失败')
+    if (version === searchVersion) showFailToast(error.message || '发送失败')
   } finally {
-    sending.value = false
+    if (version === searchVersion) sending.value = false
   }
 }
 

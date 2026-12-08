@@ -11,6 +11,7 @@ import com.approval.system.dto.EmailSettingsUpdateRequest;
 import com.approval.system.dto.MimoConfigResponse;
 import com.approval.system.dto.VoiceModelSettingsResponse;
 import com.approval.system.dto.VoiceModelSettingsUpdateRequest;
+import com.approval.system.dto.VoiceModelTestResult;
 import com.approval.system.entity.Application;
 import com.approval.system.entity.Notification;
 import com.approval.system.entity.User;
@@ -18,12 +19,17 @@ import com.approval.system.service.IApplicationService;
 import com.approval.system.service.INotificationService;
 import com.approval.system.service.ISystemSettingService;
 import com.approval.system.service.IUserService;
+import com.approval.system.service.ai.AiConnectionTester;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import org.springframework.dao.DuplicateKeyException;
+import java.time.LocalDateTime;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -60,6 +66,9 @@ public class AdminController {
 
     @Autowired
     private ActiveUserChecker activeUserChecker;
+
+    @Autowired
+    private AiConnectionTester aiConnectionTester;
 
     /**
      * 获取仪表盘统计数据
@@ -144,7 +153,7 @@ public class AdminController {
 
         User user = requireUser(userId);
         user.setStatus(status);
-        userService.updateById(user);
+        userService.updateById(User.builder().id(userId).status(status).build());
         // 让已登录的 token 立即按新状态校验
         activeUserChecker.evict(userId);
         user.setPassword(null);
@@ -168,7 +177,7 @@ public class AdminController {
 
         User user = requireUser(userId);
         user.setRole(role);
-        userService.updateById(user);
+        userService.updateById(User.builder().id(userId).role(role).build());
         // 角色也缓存在认证快照里，立即刷新
         activeUserChecker.evict(userId);
         user.setPassword(null);
@@ -185,7 +194,7 @@ public class AdminController {
             @RequestParam Boolean enabled) {
         User user = requireUser(userId);
         user.setVoiceNotificationEnabled(enabled);
-        userService.updateById(user);
+        userService.updateById(User.builder().id(userId).voiceNotificationEnabled(enabled).build());
         user.setPassword(null);
         log.info("管理员更新用户语音通知权限，userId: {}, enabled: {}", userId, enabled);
         return ApiResponse.success(user);
@@ -219,10 +228,18 @@ public class AdminController {
                     throw BusinessException.conflict("该邮箱已被其他用户使用");
                 }
             }
-            user.setEmail(email);
+            user.setEmail(email.isBlank() ? null : email);
         }
 
-        userService.updateById(user);
+        try {
+            userService.update(new LambdaUpdateWrapper<User>().eq(User::getId, userId)
+                    .set(updates.getRealName() != null, User::getRealName, user.getRealName())
+                    .set(updates.getPhone() != null, User::getPhone, user.getPhone())
+                    .set(updates.getEmail() != null, User::getEmail, user.getEmail())
+                    .set(User::getUpdatedAt, LocalDateTime.now()));
+        } catch (DuplicateKeyException e) {
+            throw BusinessException.conflict("手机号或邮箱已被其他用户使用");
+        }
         user.setPassword(null);
         log.info("管理员更新用户信息，userId: {}", userId);
         return ApiResponse.success(user);
@@ -294,6 +311,16 @@ public class AdminController {
         VoiceModelSettingsResponse response = systemSettingService.updateVoiceModelSettings(request, adminId);
         log.info("管理员更新语音大模型配置，adminId: {}", adminId);
         return ApiResponse.success(response);
+    }
+
+    /**
+     * 用表单里的配置测试模型连接，不保存（管理员用）。target=chat 测试文本模型，target=asr 测试语音识别。
+     */
+    @PostMapping("/settings/voice/test")
+    public ApiResponse<VoiceModelTestResult> testVoiceModelSettings(
+            @RequestParam @Pattern(regexp = "chat|asr", message = "测试对象只能是 chat 或 asr") String target,
+            @Valid @RequestBody(required = false) VoiceModelSettingsUpdateRequest request) {
+        return ApiResponse.success(aiConnectionTester.test(target, request));
     }
 
     /**

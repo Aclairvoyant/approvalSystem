@@ -6,6 +6,7 @@ import com.approval.system.dto.TaskCompleteRequest;
 import com.approval.system.dto.TaskCreateRequest;
 import com.approval.system.entity.GameTaskRecord;
 import com.approval.system.service.IGameTaskRecordService;
+import com.approval.system.service.IGameService;
 import com.approval.system.service.IGameTaskService;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import io.swagger.v3.oas.annotations.Operation;
@@ -31,6 +32,9 @@ public class GameTaskController {
 
     @Autowired
     private IGameTaskService gameTaskService;
+
+    @Autowired
+    private IGameService gameService;
 
     @Autowired
     private IGameTaskRecordService gameTaskRecordService;
@@ -149,7 +153,8 @@ public class GameTaskController {
      */
     @GetMapping("/record/game/{gameId}")
     @Operation(summary = "获取游戏任务记录", description = "获取指定游戏的所有任务记录")
-    public ApiResponse<List<GameTaskRecord>> getGameTaskRecords(@PathVariable Long gameId) {
+    public ApiResponse<List<GameTaskRecord>> getGameTaskRecords(@PathVariable Long gameId, @AuthenticationPrincipal Long userId) {
+        gameService.requireGamePlayer(gameId, userId);
         log.info("获取游戏任务记录: gameId={}", gameId);
         List<GameTaskRecord> records = gameTaskRecordService.getGameTaskRecords(gameId);
         return ApiResponse.success(records);
@@ -160,7 +165,8 @@ public class GameTaskController {
      */
     @GetMapping("/record/game/{gameId}/current")
     @Operation(summary = "获取当前任务", description = "获取游戏当前进行中的任务")
-    public ApiResponse<GameTaskRecord> getCurrentTask(@PathVariable Long gameId) {
+    public ApiResponse<GameTaskRecord> getCurrentTask(@PathVariable Long gameId, @AuthenticationPrincipal Long userId) {
+        gameService.requireGamePlayer(gameId, userId);
         log.info("获取当前任务: gameId={}", gameId);
         GameTaskRecord record = gameTaskRecordService.getCurrentTask(gameId);
         return ApiResponse.success(record);

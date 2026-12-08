@@ -53,10 +53,12 @@ const redirectToLogin = (): void => {
   window.location.href = `${LOGIN_PATH}${redirectQuery}`
 }
 
-const rejectAuthExpired = (message?: string): Promise<never> => {
-  const userStore = useUserStore()
-  userStore.clearUserInfo()
-  redirectToLogin()
+const rejectAuthExpired = (config?: AxiosRequestConfig, message?: string): Promise<never> => {
+  const token = getToken()
+  if (token && config?.headers?.Authorization === `Bearer ${token}`) {
+    useUserStore().clearUserInfo()
+    redirectToLogin()
+  }
   return Promise.reject(new Error(message || AUTH_EXPIRED_MESSAGE))
 }
 
@@ -81,7 +83,7 @@ instance.interceptors.response.use(
     }
 
     if (data?.code === 401) {
-      return rejectAuthExpired(data.message)
+      return rejectAuthExpired(response.config, data.message)
     }
 
     if (data?.code === 403) {
@@ -99,7 +101,7 @@ instance.interceptors.response.use(
     const message = error.response?.data?.message
 
     if (status === 401) {
-      return rejectAuthExpired(message)
+      return rejectAuthExpired(error.config, message)
     }
 
     if (status === 403) {

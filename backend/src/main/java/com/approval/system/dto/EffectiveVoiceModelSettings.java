@@ -35,6 +35,9 @@ public class EffectiveVoiceModelSettings {
 
     private String chatModel;
 
+    /** 文本模型接入格式，见 ChatApiFormat，例如 openai_chat / openai_responses */
+    private String chatFormat;
+
     /**
      * Backward-compatible common values for older callers.
      */

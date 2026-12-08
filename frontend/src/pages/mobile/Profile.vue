@@ -101,18 +101,19 @@
       <div class="history">
         <div class="m-sheet-title">我的审批记录</div>
         <div class="history-list">
-          <van-loading v-if="approvalHistoryLoading" class="history-state" size="24px">加载中...</van-loading>
-          <van-empty v-else-if="approvalHistory.length === 0" description="还没有审批过申请" />
-          <template v-else>
-            <ApplicationCard
-              v-for="app in approvalHistory"
-              :key="app.id"
-              class="m-card history-card"
-              :application="app"
-              perspective="approver"
-              @open="goToApplicationDetail"
-            />
-          </template>
+          <ApplicationCard
+            v-for="app in history.list.value"
+            :key="app.id"
+            class="m-card history-card"
+            :application="app"
+            perspective="approver"
+            @open="goToApplicationDetail"
+          />
+          <van-loading v-if="history.loading.value" class="history-state" size="24px">加载中...</van-loading>
+          <van-button v-else-if="!history.finished.value" class="history-more" block plain @click="history.load">
+            {{ history.error.value ? '加载失败，点击重试' : '加载更多' }}
+          </van-button>
+          <van-empty v-else-if="!history.list.value.length" description="还没有审批过申请" />
         </div>
       </div>
     </van-popup>
@@ -128,12 +129,12 @@ import { closeToast, showConfirmDialog, showDialog, showFailToast, showLoadingTo
 import { useUserStore } from '@/store/modules/user'
 import { adminAPI, applicationAPI, authAPI, type Application, type UserStats } from '@/services/api'
 import { endSession } from '@/services/session'
-import { useCountdown } from '@/composables/useCountdown'
+import { EMAIL_PATTERN, useEmailVerification } from '@/composables/useEmailVerification'
+import { usePagedList } from '@/composables/usePagedList'
 import UserAvatar from '@/components/UserAvatar.vue'
 import ApplicationCard from '@/components/application/ApplicationCard.vue'
 
 const PHONE_PATTERN = /^1[3-9]\d{9}$/
-const EMAIL_PATTERN = /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/
 
 const router = useRouter()
 const userStore = useUserStore()
@@ -150,16 +151,15 @@ const stats = ref<UserStats>({
 const fieldEditor = reactive({ show: false, field: 'realName' as 'realName' | 'phone', value: '' })
 const passwordEditor = reactive({ show: false, oldPassword: '', newPassword: '', confirmPassword: '' })
 const emailEditor = reactive({ show: false, password: '', newEmail: '', code: '' })
-const emailCountdown = useCountdown(60)
-const sendingCode = ref(false)
+const { countdown: emailCountdown, sending: sendingCode, send: sendEmailCode } =
+  useEmailVerification(() => emailEditor.show ? emailEditor.newEmail : '')
 
 const showApprovalHistory = ref(false)
-const approvalHistory = ref<Application[]>([])
-const approvalHistoryLoading = ref(false)
+const history = usePagedList<Application>((pageNum, pageSize) =>
+  applicationAPI.getMyApprovals({ pageNum, pageSize }), { pageSize: 50, errorText: '审批记录加载失败' })
 
 // 换了新邮箱，之前发的验证码作废
 watch(() => emailEditor.newEmail, () => {
-  emailCountdown.reset()
   emailEditor.code = ''
 })
 
@@ -231,23 +231,6 @@ async function beforePasswordClose(action: string): Promise<boolean> {
 
 function openEmailEditor(): void {
   Object.assign(emailEditor, { show: true, password: '', newEmail: '', code: '' })
-}
-
-async function sendEmailCode(): Promise<void> {
-  if (!EMAIL_PATTERN.test(emailEditor.newEmail)) {
-    showFailToast(emailEditor.newEmail ? '邮箱格式不正确' : '请先输入新邮箱')
-    return
-  }
-  sendingCode.value = true
-  try {
-    await authAPI.sendEmailCode(emailEditor.newEmail)
-    showSuccessToast('验证码已发送')
-    emailCountdown.start()
-  } catch (error: any) {
-    showFailToast(error.message || '发送失败')
-  } finally {
-    sendingCode.value = false
-  }
 }
 
 async function beforeEmailClose(action: string): Promise<boolean> {
@@ -323,17 +306,9 @@ async function loadStats(): Promise<void> {
   }
 }
 
-async function openApprovalHistory(): Promise<void> {
+function openApprovalHistory(): void {
   showApprovalHistory.value = true
-  approvalHistoryLoading.value = true
-  try {
-    const page = await applicationAPI.getMyApprovals({ pageNum: 1, pageSize: 50 })
-    approvalHistory.value = page.records || []
-  } catch (error: any) {
-    showFailToast(error.message || '审批记录加载失败')
-  } finally {
-    approvalHistoryLoading.value = false
-  }
+  void history.reset()
 }
 
 function goToApplicationDetail(id: number): void {
@@ -456,7 +431,7 @@ onMounted(loadStats)
   background: var(--bg);
 }
 
-.history-card {
+.history-card, .history-more {
   margin-top: 8px;
 }
 

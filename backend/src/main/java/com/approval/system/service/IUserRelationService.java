@@ -42,4 +42,7 @@ public interface IUserRelationService extends IService<UserRelation> {
      * 删除对象关系
      */
     void deleteRelation(Long userId, Long relatedUserId);
+    /** 校验并保持关系至调用方业务事务提交。 */
+    void requireActiveRelation(Long first, Long second);
 }
+

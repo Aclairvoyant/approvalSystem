@@ -1,6 +1,6 @@
 package com.approval.system.service;
 
-import com.approval.system.entity.Application;
+import com.approval.system.service.notification.ApplicationDelivery;
 import com.approval.system.entity.Notification;
 import com.baomidou.mybatisplus.extension.service.IService;
 
@@ -20,6 +20,9 @@ public interface INotificationService extends IService<Notification> {
      * 异步发送待处理的通知
      */
     void processPendingNotifications();
+
+    /** Persist the template snapshot before attempting delivery; return the first attempt's result. */
+    boolean deliverApplicationNotification(Notification notification, ApplicationDelivery template);
 
     /**
      * 创建通知记录（待发送状态）

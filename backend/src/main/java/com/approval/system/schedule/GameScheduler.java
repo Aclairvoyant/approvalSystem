@@ -4,6 +4,7 @@ import com.approval.system.common.enums.GameStatusEnum;
 import com.approval.system.entity.Game;
 import com.approval.system.service.IGameService;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -11,7 +12,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
-import java.util.List;
 
 /**
  * 游戏定时任务
@@ -32,28 +32,10 @@ public class GameScheduler {
     @Scheduled(fixedRate = 5 * 60 * 1000)  // 5分钟
     @Transactional
     public void checkWaitingGamesTimeout() {
-        log.debug("开始检查等待超时的游戏...");
-
-        try {
-            QueryWrapper<Game> queryWrapper = new QueryWrapper<>();
-            queryWrapper.eq("game_status", GameStatusEnum.WAITING.getCode());
-            queryWrapper.lt("created_at", LocalDateTime.now().minusMinutes(30));
-
-            List<Game> timeoutGames = gameService.list(queryWrapper);
-
-            for (Game game : timeoutGames) {
-                game.setGameStatus(GameStatusEnum.CANCELLED.getCode());
-                game.setUpdatedAt(LocalDateTime.now());
-                gameService.updateById(game);
-                log.info("等待超时游戏已取消: gameId={}", game.getId());
-            }
-
-            if (!timeoutGames.isEmpty()) {
-                log.info("共取消{}个等待超时的游戏", timeoutGames.size());
-            }
-        } catch (Exception e) {
-            log.error("检查等待超时游戏失败", e);
-        }
+        LocalDateTime now = LocalDateTime.now();
+        gameService.update(new UpdateWrapper<Game>().eq("game_status", GameStatusEnum.WAITING.getCode())
+                .lt("created_at", now.minusMinutes(30)).set("game_status", GameStatusEnum.CANCELLED.getCode())
+                .set("updated_at", now));
     }
 
     /**
@@ -64,30 +46,10 @@ public class GameScheduler {
     @Scheduled(fixedRate = 10 * 60 * 1000)  // 10分钟
     @Transactional
     public void checkPlayingGamesTimeout() {
-        log.debug("开始检查进行超时的游戏...");
-
-        try {
-            QueryWrapper<Game> queryWrapper = new QueryWrapper<>();
-            queryWrapper.eq("game_status", GameStatusEnum.PLAYING.getCode());
-            queryWrapper.lt("last_move_time", LocalDateTime.now().minusHours(2));
-
-            List<Game> timeoutGames = gameService.list(queryWrapper);
-
-            for (Game game : timeoutGames) {
-                // 超时游戏以平局结束（不设置赢家）
-                game.setGameStatus(GameStatusEnum.FINISHED.getCode());
-                game.setEndedAt(LocalDateTime.now());
-                game.setUpdatedAt(LocalDateTime.now());
-                gameService.updateById(game);
-                log.info("进行超时游戏已结束: gameId={}", game.getId());
-            }
-
-            if (!timeoutGames.isEmpty()) {
-                log.info("共结束{}个进行超时的游戏", timeoutGames.size());
-            }
-        } catch (Exception e) {
-            log.error("检查进行超时游戏失败", e);
-        }
+        LocalDateTime now = LocalDateTime.now();
+        gameService.update(new UpdateWrapper<Game>().eq("game_status", GameStatusEnum.PLAYING.getCode())
+                .apply("COALESCE(last_move_time, started_at, created_at) < {0}", now.minusHours(2))
+                .set("game_status", GameStatusEnum.FINISHED.getCode()).set("ended_at", now).set("updated_at", now));
     }
 
     /**

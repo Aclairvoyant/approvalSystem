@@ -31,6 +31,11 @@ public class ApplicationCommentServiceImpl extends ServiceImpl<ApplicationCommen
     @Override
     @Transactional
     public ApplicationCommentDTO createComment(Long applicationId, Long userId, String content, Long parentId) {
+        if (parentId != null && this.getOne(new LambdaQueryWrapper<ApplicationComment>()
+                .eq(ApplicationComment::getId, parentId)
+                .eq(ApplicationComment::getApplicationId, applicationId).last("FOR UPDATE")) == null) {
+            throw BusinessException.badRequest("父评论不存在或不属于当前申请");
+        }
         ApplicationComment comment = ApplicationComment.builder()
                 .applicationId(applicationId)
                 .userId(userId)
@@ -47,11 +52,18 @@ public class ApplicationCommentServiceImpl extends ServiceImpl<ApplicationCommen
 
     @Override
     public List<ApplicationCommentDTO> getApplicationComments(Long applicationId) {
-        LambdaQueryWrapper<ApplicationComment> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(ApplicationComment::getApplicationId, applicationId);
-        wrapper.orderByAsc(ApplicationComment::getCreatedAt);
-
-        List<ApplicationComment> comments = this.list(wrapper);
+        List<ApplicationComment> comments = baseMapper.selectThread(applicationId);
+        Map<Long, ApplicationComment> byId = comments.stream()
+                .collect(Collectors.toMap(ApplicationComment::getId, comment -> comment));
+        // Keep deleted ancestors only when necessary to show a live reply.
+        java.util.Set<Long> visible = new java.util.HashSet<>();
+        for (ApplicationComment comment : comments) {
+            if (comment.getDeletedAt() != null) continue;
+            for (ApplicationComment node = comment; node != null && visible.add(node.getId());) {
+                node = byId.get(node.getParentId());
+            }
+        }
+        comments = comments.stream().filter(comment -> visible.contains(comment.getId())).toList();
 
         // 如果没有评论，直接返回空列表
         if (comments.isEmpty()) {
@@ -69,7 +81,10 @@ public class ApplicationCommentServiceImpl extends ServiceImpl<ApplicationCommen
 
         // 转换为DTO并构建树形结构
         List<ApplicationCommentDTO> dtoList = comments.stream()
-                .map(comment -> convertToDTO(comment, userMap.get(comment.getUserId())))
+                .map(comment -> comment.getDeletedAt() == null ? convertToDTO(comment, userMap.get(comment.getUserId()))
+                        : ApplicationCommentDTO.builder().id(comment.getId()).applicationId(applicationId)
+                            .parentId(comment.getParentId()).createdAt(comment.getCreatedAt())
+                            .deleted(true).userName("已删除").content("该评论已删除").replies(new ArrayList<>()).build())
                 .collect(Collectors.toList());
 
         // 构建树形结构
@@ -156,6 +171,9 @@ public class ApplicationCommentServiceImpl extends ServiceImpl<ApplicationCommen
                 ApplicationCommentDTO parent = commentMap.get(comment.getParentId());
                 if (parent != null) {
                     parent.getReplies().add(comment);
+                } else {
+                    comment.setParentId(null);
+                    rootComments.add(comment);
                 }
             }
         }

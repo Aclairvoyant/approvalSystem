@@ -152,7 +152,7 @@ public class GameTaskServiceImpl extends ServiceImpl<GameTaskMapper, GameTask> i
         }
 
         // 只能删除自己创建的自定义任务
-        if (!task.getCreatorId().equals(userId)) {
+        if (!java.util.Objects.equals(task.getCreatorId(), userId)) {
             throw BusinessException.forbidden("无权删除该任务");
         }
 
@@ -170,11 +170,8 @@ public class GameTaskServiceImpl extends ServiceImpl<GameTaskMapper, GameTask> i
     @Override
     @Transactional
     public void incrementUsageCount(Long taskId) {
-        GameTask task = this.getById(taskId);
-        if (task != null) {
-            task.setUsageCount(task.getUsageCount() + 1);
-            this.updateById(task);
-        }
+        this.update(new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<GameTask>()
+                .eq("id", taskId).setSql("usage_count = COALESCE(usage_count, 0) + 1"));
     }
 
     @Override

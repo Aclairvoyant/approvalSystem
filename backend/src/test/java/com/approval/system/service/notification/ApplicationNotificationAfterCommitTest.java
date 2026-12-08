@@ -9,12 +9,19 @@ import com.approval.system.mapper.UserMapper;
 import com.approval.system.service.IApplicationService;
 import com.approval.system.service.IApprovalAttachmentService;
 import com.approval.system.service.IEmailService;
-import com.approval.system.service.INotificationService;
 import com.approval.system.service.IOperationLogService;
 import com.approval.system.service.IVoiceNotificationService;
 import com.approval.system.service.impl.ApplicationServiceImpl;
 import com.approval.system.service.impl.VoiceApplicationProcessor;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
+import com.approval.system.entity.Notification;
+import com.approval.system.mapper.NotificationMapper;
+import com.approval.system.service.impl.NotificationServiceImpl;
+import com.approval.system.common.utils.SmsUtils;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Bean;
@@ -62,6 +69,11 @@ class ApplicationNotificationAfterCommitTest {
         @Bean
         RecordingTransactionManager transactionManager() {
             return new RecordingTransactionManager();
+        }
+
+        @Bean
+        NotificationServiceImpl notificationService() {
+            return new NotificationServiceImpl();
         }
 
         @Bean
@@ -118,6 +130,9 @@ class ApplicationNotificationAfterCommitTest {
     private UserMapper userMapper;
 
     @MockitoBean
+    private com.approval.system.service.IUserRelationService relationService;
+
+    @MockitoBean
     private IOperationLogService operationLogService;
 
     @MockitoBean
@@ -130,7 +145,19 @@ class ApplicationNotificationAfterCommitTest {
     private IEmailService emailService;
 
     @MockitoBean
-    private INotificationService notificationService;
+    private NotificationMapper notificationMapper;
+
+    @MockitoBean
+    private SmsUtils smsUtils;
+
+    @BeforeEach
+    void assignNotificationIds() {
+        java.util.concurrent.atomic.AtomicLong id = new java.util.concurrent.atomic.AtomicLong();
+        when(notificationMapper.insertClaimed(any(Notification.class), eq(10))).thenAnswer(invocation -> {
+            invocation.<Notification>getArgument(0).setId(id.incrementAndGet());
+            return 1;
+        });
+    }
 
     @MockitoBean
     private IVoiceNotificationService voiceNotificationService;
@@ -151,8 +178,7 @@ class ApplicationNotificationAfterCommitTest {
 
         verify(emailService).sendApprovalNotification("zhouyu@example.com", "周屿", "管理员", "周末加班", "管理员批准", 10L);
         assertThat(committedWhenSent).as("邮件发送时事务应已提交").isTrue();
-        verify(notificationService).createSentNotification(10L, APPLICANT_ID, NotifyTypeEnum.EMAIL.getCode(),
-                "申请已批准 - 周末加班", "您提交的申请已被批准", null, "zhouyu@example.com", true);
+        verify(notificationMapper).finish(eq(1L), eq(1), eq(2), isNull(), isNull());
     }
 
     @Test
@@ -166,8 +192,7 @@ class ApplicationNotificationAfterCommitTest {
 
         // 管理员账号查不到时沿用默认称呼"审批人"
         verify(emailService).sendRejectionNotification("zhouyu@example.com", "周屿", "审批人", "周末加班", "信息不完整", 10L);
-        verify(notificationService).createSentNotification(10L, APPLICANT_ID, NotifyTypeEnum.EMAIL.getCode(),
-                "申请已驳回 - 周末加班", "您提交的申请已被驳回", null, "zhouyu@example.com", false);
+        verify(notificationMapper).finish(eq(1L), eq(1), eq(1), anyString(), eq(1));
     }
 
     @Test
@@ -191,11 +216,10 @@ class ApplicationNotificationAfterCommitTest {
         applicationService.createApplication(APPLICANT_ID, APPROVER_ID, "周末加班", "说明", null, true);
 
         assertThat(committedWhenCalled).as("语音通知时事务应已提交").isTrue();
-        String content = "您有来自 周屿 的待审批申请: 周末加班";
-        verify(notificationService).createSentNotification(55L, APPROVER_ID, NotifyTypeEnum.SMS.getCode(),
-                "新的待审批申请", content, "13800000003", null, true);
-        verify(notificationService).createSentNotification(55L, APPROVER_ID, NotifyTypeEnum.EMAIL.getCode(),
-                "新的待审批申请", content, null, "linlan@example.com", true);
+        verify(notificationMapper).insertClaimed(argThat((Notification n) -> n.getNotifyType().equals(NotifyTypeEnum.VOICE.getCode())
+                && "13800000003".equals(n.getPhone())), eq(10));
+        verify(notificationMapper).insertClaimed(argThat((Notification n) -> n.getNotifyType().equals(NotifyTypeEnum.EMAIL.getCode())
+                && "linlan@example.com".equals(n.getEmail())), eq(10));
     }
 
     @Test
@@ -220,7 +244,7 @@ class ApplicationNotificationAfterCommitTest {
 
         assertThatCode(() -> applicationService.createApplication(APPLICANT_ID, APPROVER_ID, "周末加班", "说明", null, false))
                 .doesNotThrowAnyException();
-        verifyNoInteractions(notificationService);
+        verify(notificationMapper).finish(eq(1L), eq(1), eq(1), anyString(), eq(1));
     }
 
     @Test
@@ -230,7 +254,7 @@ class ApplicationNotificationAfterCommitTest {
             status.setRollbackOnly();
         });
 
-        verifyNoInteractions(emailService, notificationService, userMapper);
+        verifyNoInteractions(emailService, notificationMapper, userMapper);
     }
 
     @Test
@@ -257,7 +281,7 @@ class ApplicationNotificationAfterCommitTest {
     }
 
     private void givenPendingApplication() {
-        when(applicationMapper.selectById(10L)).thenReturn(Application.builder()
+        when(applicationMapper.lockById(10L)).thenReturn(Application.builder()
                 .id(10L)
                 .applicantId(APPLICANT_ID)
                 .approverId(APPROVER_ID)

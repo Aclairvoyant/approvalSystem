@@ -54,6 +54,9 @@ public class ApplicationServiceImpl extends ServiceImpl<ApplicationMapper, Appli
     private UserMapper userMapper;
 
     @Autowired
+    private com.approval.system.service.IUserRelationService relationService;
+
+    @Autowired
     private IOperationLogService operationLogService;
 
     @Autowired
@@ -71,6 +74,7 @@ public class ApplicationServiceImpl extends ServiceImpl<ApplicationMapper, Appli
     @Override
     @Transactional
     public Application createApplication(Long applicantId, Long approverId, String title, String description, String remark, Boolean sendVoiceNotification) {
+        relationService.requireActiveRelation(applicantId, approverId);
         Application application = Application.builder()
                 .applicantId(applicantId)
                 .approverId(approverId)
@@ -98,28 +102,31 @@ public class ApplicationServiceImpl extends ServiceImpl<ApplicationMapper, Appli
     @Override
     @Transactional
     public Application createVoiceApplication(Long applicantId, Long approverId, MultipartFile audio) {
+        relationService.requireActiveRelation(applicantId, approverId);
         return voiceApplicationProcessor.createWithAudio(applicantId, approverId, audio);
     }
 
     @Override
     @Transactional
     public Application createVoiceApplicationDraft(Long applicantId, Long approverId) {
+        relationService.requireActiveRelation(applicantId, approverId);
         return voiceApplicationProcessor.createDraft(applicantId, approverId);
-    }
-
-    /**
-     * 立即返回；上传在 {@link VoiceApplicationProcessor#processAudioAsync} 的异步线程里执行
-     */
-    @Override
-    public void processVoiceApplicationAudioAsync(Long applicationId, Long applicantId, byte[] audioBytes,
-                                                  String fileName, String contentType, long fileSize) {
-        voiceApplicationProcessor.processAudioAsync(applicationId, applicantId, audioBytes, fileName, contentType, fileSize);
     }
 
     @Override
     @Transactional
-    public void validateVoiceApplicationAudioUpload(Long applicationId, Long applicantId, MultipartFile audio) {
-        voiceApplicationProcessor.prepareUpload(applicationId, applicantId, audio);
+    public Application submitVoiceDraft(Long applicantId, Long approverId, MultipartFile audio) {
+        byte[] bytes = voiceApplicationProcessor.readAudio(audio);
+        Application draft = createVoiceApplicationDraft(applicantId, approverId);
+        voiceApplicationProcessor.queueUpload(draft, applicantId, bytes, audio);
+        return draft;
+    }
+
+    @Override
+    @Transactional
+    public void uploadVoiceDraft(Long applicationId, Long applicantId, MultipartFile audio) {
+        byte[] bytes = voiceApplicationProcessor.readAudio(audio);
+        voiceApplicationProcessor.queueUpload(lockApplication(applicationId), applicantId, bytes, audio);
     }
 
     /**
@@ -182,7 +189,7 @@ public class ApplicationServiceImpl extends ServiceImpl<ApplicationMapper, Appli
     @Override
     @Transactional
     public Application updateApplication(Long applicationId, Long applicantId, String title, String description, String remark) {
-        Application application = requireApplication(applicationId);
+        Application application = lockApplication(applicationId);
         if (!application.getApplicantId().equals(applicantId)) {
             throw BusinessException.forbidden("没有权限修改此申请");
         }
@@ -204,7 +211,7 @@ public class ApplicationServiceImpl extends ServiceImpl<ApplicationMapper, Appli
     @Override
     @Transactional
     public void cancelApplication(Long applicationId, Long applicantId) {
-        Application application = requireApplication(applicationId);
+        Application application = lockApplication(applicationId);
         if (!application.getApplicantId().equals(applicantId)) {
             throw BusinessException.forbidden("没有权限取消此申请");
         }
@@ -230,15 +237,16 @@ public class ApplicationServiceImpl extends ServiceImpl<ApplicationMapper, Appli
     @Override
     @Transactional
     public void approveApplication(Long applicationId, Long approverId, String approvalDetail, MultipartFile voiceReply) {
-        Application application = requireApplication(applicationId);
+        Application application = lockApplication(applicationId);
         assertAssignedApprover(application, approverId);
+        relationService.requireActiveRelation(application.getApplicantId(), approverId);
         decide(application, approverId, true, approvalDetail, voiceReply);
     }
 
     @Override
     @Transactional
     public void adminApproveApplication(Long applicationId, Long adminId, String approvalDetail) {
-        decide(requireApplication(applicationId), adminId, true, approvalDetail, null);
+        decide(lockApplication(applicationId), adminId, true, approvalDetail, null);
     }
 
     @Override
@@ -250,15 +258,16 @@ public class ApplicationServiceImpl extends ServiceImpl<ApplicationMapper, Appli
     @Override
     @Transactional
     public void rejectApplication(Long applicationId, Long approverId, String rejectReason, MultipartFile voiceReply) {
-        Application application = requireApplication(applicationId);
+        Application application = lockApplication(applicationId);
         assertAssignedApprover(application, approverId);
+        relationService.requireActiveRelation(application.getApplicantId(), approverId);
         decide(application, approverId, false, rejectReason, voiceReply);
     }
 
     @Override
     @Transactional
     public void adminRejectApplication(Long applicationId, Long adminId, String rejectReason) {
-        decide(requireApplication(applicationId), adminId, false, rejectReason, null);
+        decide(lockApplication(applicationId), adminId, false, rejectReason, null);
     }
 
     /**
@@ -376,6 +385,14 @@ public class ApplicationServiceImpl extends ServiceImpl<ApplicationMapper, Appli
 
     private Application requireApplication(Long applicationId) {
         Application application = this.getById(applicationId);
+        if (application == null) {
+            throw BusinessException.notFound("申请单不存在");
+        }
+        return application;
+    }
+
+    private Application lockApplication(Long id) {
+        Application application = baseMapper.lockById(id);
         if (application == null) {
             throw BusinessException.notFound("申请单不存在");
         }

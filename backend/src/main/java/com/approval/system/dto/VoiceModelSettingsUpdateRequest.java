@@ -41,6 +41,10 @@ public class VoiceModelSettingsUpdateRequest {
     @Size(max = 100, message = "语音大模型名称不能超过100个字符")
     private String chatModel;
 
+    /** 文本模型接入格式：openai_chat（Chat Completions）或 openai_responses（Responses API），留空沿用当前值 */
+    @Size(max = 50, message = "接入格式不能超过50个字符")
+    private String chatFormat;
+
     /**
      * Backward-compatible common fields for older callers.
      */

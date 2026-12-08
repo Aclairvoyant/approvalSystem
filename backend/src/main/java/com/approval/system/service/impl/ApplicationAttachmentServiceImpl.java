@@ -23,22 +23,27 @@ public class ApplicationAttachmentServiceImpl extends ServiceImpl<ApplicationAtt
     private OssUtils ossUtils;
 
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public ApplicationAttachment uploadApplicationAttachment(Long applicationId, MultipartFile file) {
         try {
             // 上传文件到OSS
-            String fileUrl = ossUtils.uploadFile(file);
+            OssUtils.StoredObject object = ossUtils.uploadObject(file);
+            ossUtils.cleanupOnRollback(object);
 
             // 保存附件记录
             ApplicationAttachment attachment = ApplicationAttachment.builder()
                     .applicationId(applicationId)
                     .fileName(file.getOriginalFilename())
-                    .fileUrl(fileUrl)
+                    .ossKey(object.key())
+                    .fileUrl(object.url())
                     .fileType(file.getContentType())
                     .fileSize(file.getSize())
                     .createdAt(LocalDateTime.now())
                     .build();
 
-            this.save(attachment);
+            if (!this.save(attachment)) {
+                throw new BusinessException(BusinessException.SERVICE_UNAVAILABLE, "保存附件失败");
+            }
             return attachment;
         } catch (BusinessException e) {
             throw e;
@@ -49,20 +54,25 @@ public class ApplicationAttachmentServiceImpl extends ServiceImpl<ApplicationAtt
     }
 
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public ApplicationAttachment uploadApplicationAttachment(Long applicationId, byte[] data, String fileName, String fileType, long fileSize) {
         try {
-            String fileUrl = ossUtils.uploadBytes(data, fileName, fileType);
+            OssUtils.StoredObject object = ossUtils.uploadObject(data, fileName, fileType);
+            ossUtils.cleanupOnRollback(object);
 
             ApplicationAttachment attachment = ApplicationAttachment.builder()
                     .applicationId(applicationId)
                     .fileName(fileName)
-                    .fileUrl(fileUrl)
+                    .ossKey(object.key())
+                    .fileUrl(object.url())
                     .fileType(fileType)
                     .fileSize(fileSize)
                     .createdAt(LocalDateTime.now())
                     .build();
 
-            this.save(attachment);
+            if (!this.save(attachment)) {
+                throw new BusinessException(BusinessException.SERVICE_UNAVAILABLE, "保存附件失败");
+            }
             return attachment;
         } catch (BusinessException e) {
             throw e;
@@ -84,8 +94,7 @@ public class ApplicationAttachmentServiceImpl extends ServiceImpl<ApplicationAtt
     public void deleteAttachment(Long attachmentId) {
         ApplicationAttachment attachment = this.getById(attachmentId);
         if (attachment != null) {
-            // 从OSS删除文件
-            // ossUtils.deleteFile(attachment.getOssKey());
+            ossUtils.deleteFile(ossUtils.attachmentKey(attachment.getOssKey(), attachment.getFileUrl()));
             this.removeById(attachmentId);
         }
     }

@@ -88,44 +88,71 @@ approval-system/
 
 ## 安装使用
 
-### 后端配置
+### Linux 一键部署
 
-1. **创建数据库**
+把完整项目放到 Linux 服务器，在项目根目录运行：
+
+```bash
+./deploy.sh
+```
+
+服务器需要 Bash、OpenSSL、已启动的 Docker Engine 和支持 `up --wait-timeout` 的 Docker Compose 插件。当前账号须能运行 `docker info`。首次构建需能访问容器镜像仓库、Maven Central 和 npm；不必在宿主机安装 Java、Maven、Node 或 MySQL。
+
+脚本构建前后端，用 `database.sql` 初始化**新的** MySQL 数据卷，等数据库、API 和前端入口都就绪后才报告成功。默认只在服务器本机开放 **http://127.0.0.1:8080**。公网使用时让现有 HTTPS 反向代理将整个站点（含 `/ws/` 的 WebSocket 升级）转到该地址。数据库和后端不单独开放端口。
+
+- **改端口或开放内网访问：** 首次运行可先执行 `./deploy.sh init`，在 `.approval/deploy.env` 修改 `APPROVAL_PORT` 和 `APPROVAL_BIND`（例如指定服务器内网 IP），再运行 `./deploy.sh`。该文件也保存首次生成的数据库密码和 JWT 密钥，请加密备份；不要用重新生成文件的方式轮换密码。
+- **配置外部服务：** 在 `.approval/backend.env` 填入需要的 Spring 环境变量，每行一个 `KEY=value`。例如，上传使用 `ALIYUN_OSS_ENDPOINT`、`ALIYUN_OSS_ACCESSKEYID`、`ALIYUN_OSS_ACCESSKEYSECRET`、`ALIYUN_OSS_BUCKETNAME`、`ALIYUN_OSS_BUCKETURL`。SMTP 可在管理后台配置。改完重新运行 `./deploy.sh`；不要将凭据放入源码或镜像。
+- **更新：** 先运行 `./deploy.sh backup`，更新项目文件，保留 `.approval/` 和 Docker 命名卷，再运行 `./deploy.sh`。脚本不覆盖数据或自动执行增量 SQL；**从旧版本升级时**，先按下节核实现有结构、暂停业务写入并应用所需迁移。不要在已有库上重新导入 `database.sql`。
+
+```bash
+./deploy.sh status         # 查看三项服务的运行和健康状态
+./deploy.sh logs backend   # 查看后端日志，Ctrl+C 退出
+./deploy.sh backup         # 一致性逻辑备份，输出 .approval/backups/*.sql.gz
+./deploy.sh stop           # 停止服务，保留数据；./deploy.sh 再启动
+```
+
+部署使用项目名 `approval-system`，MySQL 和本地 `/uploads/` 分别存入独立命名卷。数据库备份不含本地上传、OSS 对象或密钥，须分别保存到服务器之外。恢复数据库时，在**新的隔离部署**执行 `./deploy.sh init`（或恢复原配置），只启动数据库，将备份导入该空业务库后再启动应用：
+
+```bash
+dc=(docker compose -p approval-system -f compose.yaml --env-file .approval/deploy.env)
+"${dc[@]}" up -d --wait db
+# 将下面的路径换成实际备份文件；导入会替换目标库里的同名表。
+set -o pipefail
+gzip -dc /path/to/approval-backup.sql.gz | "${dc[@]}" exec -T db sh -c \
+  'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -u"$MYSQL_USER" "$MYSQL_DATABASE"'
+# 若备份来自旧版本，先执行下节要求的迁移。
+./deploy.sh
+```
+
+### 后端配置
+1. **新装：只在空库运行基线（MySQL 8）**。请从仓库根目录执行：
 ```bash
 mysql -u root -p < database.sql
 ```
 
-2. **配置 application.yml**
-```yaml
-# 数据库配置
-spring.datasource.url: jdbc:mysql://localhost:3306/approval_system
-spring.datasource.username: root
-spring.datasource.password: root
+**存量库不要重跑基线。** 本项目不会自动执行迁移。备份后暂停写入，核对已应用版本；曾使用旧基线而缺少评论或日常功能表的库，先在目标库执行 `V3__create_application_comments.sql` 和 `V5__add_daily_features.sql`。对于已具备 V11 结构的库，按下列顺序升级：
 
-# JWT 配置
-jwt.secret: your-secret-key-256-bits-or-longer
-jwt.expiration: 86400000  # 24小时
-
-# 阿里云短信配置
-aliyun.sms.access-key-id: your-access-key-id
-aliyun.sms.access-key-secret: your-access-key-secret
-aliyun.sms.sign-name: your-sign-name
-aliyun.sms.template-code: your-template-code
-
-# 阿里云 OSS 配置
-aliyun.oss.endpoint: https://oss-cn-hangzhou.aliyuncs.com
-aliyun.oss.access-key-id: your-access-key-id
-aliyun.oss.access-key-secret: your-access-key-secret
-aliyun.oss.bucket-name: your-bucket-name
-aliyun.oss.bucket-url: https://your-bucket-name.oss-cn-hangzhou.aliyuncs.com
-aliyun.oss.max-file-size: 10485760  # 10MB
+```sql
+-- 有结果时，先与用户核实归属；不要自动删除账户或随意指定邮箱。
+SELECT email, COUNT(*) AS n FROM users
+WHERE email IS NOT NULL AND TRIM(email) <> '' GROUP BY email HAVING COUNT(*) > 1;
+```
+```bash
+m=backend/src/main/resources/db/migration
+mysql -u root -p approval_system < "$m/V12__unique_user_email.sql" &&
+mysql -u root -p approval_system < "$m/V13__voice_upload_claim.sql" &&
+mysql -u root -p approval_system < "$m/V14__notification_delivery_retries.sql"
 ```
 
-3. **启动后端**
+2. **凭据放在运行环境，不放进 JAR。** 通过密钥管理器注入 `JWT_SECRET`、`SPRING_DATASOURCE_USERNAME`、`SPRING_DATASOURCE_PASSWORD`；数据库不在默认地址时另设 `SPRING_DATASOURCE_URL`。JWT 使用至少 32 字节的独立随机密钥（可用 `openssl rand -base64 48` 生成一次并安全保存）；同一部署的所有实例、每次重启均使用同一值。缺失或使用示例密钥会阻止启动，轮换会使已有会话需要重新登录。
+
+已有私有 YAML 可作为**外部文件**继续使用。开发时在 `backend/` 下设置 `SPRING_CONFIG_ADDITIONAL_LOCATION=file:./src/main/resources/application.yml`，再运行下方命令。部署时改为服务器上受控文件的绝对路径。邮件可省略或在后台配置；需要上传、短信、语音或模型服务时，在外部配置原有 `aliyun.oss.*`、`aliyun.sms.*`、`ihuyi.voice.*`、`mimo.*`。新安装默认不开启语音电话。不要向他人发送私有 YAML、含该文件的旧 JAR 或 Maven 构建目录。
+
+3. **启动后端（Java 17）**
 ```bash
 cd backend
-mvn clean install
-mvn spring-boot:run
+mvn package
+java -jar target/approval-system-1.2.5.jar
 ```
 
 ### 前端配置

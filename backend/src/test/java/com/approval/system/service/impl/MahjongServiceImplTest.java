@@ -380,7 +380,9 @@ class MahjongServiceImplTest {
         assertThat(stored.getGameStatus()).isEqualTo(GameStatusEnum.FINISHED.getCode());
         assertThat(stored.getHuangCount()).isEqualTo(1);
 
+        assertThat(stored.getEndedAt()).isNotNull();
         service.nextRound(1L, OWNER);
+        assertThat(service.getRoom(1L, OWNER).getEndedAt()).isNull();
         assertThat(storedRound().getHuangCount()).isEqualTo(1);
         assertThat(storedRound().getDealer()).isEqualTo(1);
     }

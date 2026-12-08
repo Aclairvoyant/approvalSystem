@@ -379,6 +379,7 @@ public class MahjongServiceImpl implements IMahjongService {
                 game.getCapPoints() == null ? MahjongRules.DEFAULT_CAP_POINTS : game.getCapPoints(),
                 botFlags(game), random);
         round.setMoveSeq(previous != null ? previous.getMoveSeq() : 0);
+        game.setEndedAt(null);
         game.setRoundNo(roundNo);
         game.setDealerSeat(dealer);
         game.setGameStatus(GameStatusEnum.PLAYING.getCode());

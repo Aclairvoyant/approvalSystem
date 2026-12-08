@@ -73,6 +73,7 @@ public class VoiceApplicationProcessor {
                 .title(VOICE_APPLICATION_TITLE)
                 .description(VOICE_APPLICATION_DESCRIPTION)
                 .status(ApplicationStatusEnum.PENDING.getCode())
+                .voiceStatus(VoiceStatusEnum.READY.getCode())
                 .createdAt(LocalDateTime.now())
                 .updatedAt(LocalDateTime.now())
                 .build();
@@ -82,6 +83,7 @@ public class VoiceApplicationProcessor {
                 null, ApplicationStatusEnum.PENDING.getCode(), "创建语音申请");
 
         applicationAttachmentService.uploadApplicationAttachment(application.getId(), audio);
+        eventPublisher.publishEvent(new ApplicationSubmittedEvent(application.getId(), applicantId, approverId, application.getTitle(), false));
         return application;
     }
 
@@ -107,81 +109,64 @@ public class VoiceApplicationProcessor {
         return application;
     }
 
-    /**
-     * 同步校验上传请求并把草稿标记为"上传中"，真正的上传交给 {@link #processAudioAsync}
-     */
-    public void prepareUpload(Long applicationId, Long applicantId, MultipartFile audio) {
+    byte[] readAudio(MultipartFile audio) {
         validateAudio(audio);
+        try {
+            return audio.getBytes();
+        } catch (java.io.IOException e) {
+            throw new BusinessException(BusinessException.BAD_REQUEST, "读取语音文件失败", e);
+        }
+    }
 
-        Application application = requireApplication(applicationId);
+    record Upload(Long id, Long applicant, String attempt, byte[] bytes, String name, String type) {}
+
+    public void queueUpload(Application application, Long applicantId, byte[] bytes, MultipartFile audio) {
         if (!application.getApplicantId().equals(applicantId)) {
             throw BusinessException.forbidden("没有权限上传音频");
         }
-        if (!ApplicationTypeEnum.VOICE.is(application.getAppType())) {
-            throw BusinessException.badRequest("只有语音应用可以上传语音音频");
+        if (!ApplicationTypeEnum.VOICE.is(application.getAppType()) || !ApplicationStatusEnum.DRAFT.is(application.getStatus())) {
+            throw BusinessException.badRequest("只有语音草稿可以上传音频");
         }
-        if (!ApplicationStatusEnum.DRAFT.is(application.getStatus())) {
-            throw BusinessException.badRequest("只有草稿语音应用可以上传音频");
+        String attempt = java.util.UUID.randomUUID().toString();
+        if (applicationMapper.claimUpload(application.getId(), attempt) != 1) {
+            throw BusinessException.conflict("该录音正在上传，请稍后重试");
         }
-
-        Integer voiceStatus = application.getVoiceStatus();
-        if (voiceStatus != null
-                && !VoiceStatusEnum.UPLOADING.is(voiceStatus)
-                && !VoiceStatusEnum.FAILED.is(voiceStatus)) {
-            throw BusinessException.badRequest("语音应用音频无法上传");
-        }
-
-        application.setVoiceStatus(VoiceStatusEnum.UPLOADING.getCode());
-        application.setVoiceUploadError(null);
-        application.setUpdatedAt(LocalDateTime.now());
-        applicationMapper.updateById(application);
+        eventPublisher.publishEvent(new Upload(application.getId(), applicantId, attempt, bytes,
+                audio.getOriginalFilename(), audio.getContentType()));
     }
 
-    /**
-     * 异步上传音频到 OSS；成功后申请进入待审批并通知审批人，失败则回到草稿并记录原因。
-     */
+    @Autowired
+    private org.springframework.transaction.support.TransactionTemplate transactions;
+
+    @Autowired
+    private com.approval.system.service.IUserRelationService relationService;
+
     @Async
-    public void processAudioAsync(Long applicationId, Long applicantId, byte[] audioBytes,
-                                  String fileName, String contentType, long fileSize) {
-        Application application = applicationMapper.selectById(applicationId);
-        if (application == null) {
-            log.warn("申请为空, applicationId: {}", applicationId);
-            return;
+    @org.springframework.transaction.event.TransactionalEventListener
+    public void processAudioAsync(Upload job) {
+        try {
+            transactions.executeWithoutResult(status -> finishUpload(job));
+        } catch (RuntimeException e) {
+            applicationMapper.failUpload(job.id(), job.attempt(), uploadErrorMessage(e));
+            log.error("处理语音申请音频失败, applicationId: {}", job.id(), e);
         }
-        if (!application.getApplicantId().equals(applicantId)) {
-            log.warn("申请人不匹配, applicationId: {}, applicantId: {}", applicationId, applicantId);
-            return;
-        }
-        if (!isUploadOpen(application, applicantId)) {
-            log.warn("跳过语音上传，因为应用程序已不再开放上传, applicationId: {}", applicationId);
+    }
+
+    void finishUpload(Upload job) {
+        Application draft = applicationMapper.lockById(job.id());
+        if (draft == null || !job.attempt().equals(draft.getVoiceUploadAttempt())
+                || !ApplicationStatusEnum.DRAFT.is(draft.getStatus())) {
             return;
         }
 
-        try {
-            applicationAttachmentService.uploadApplicationAttachment(applicationId, audioBytes, fileName, contentType, fileSize);
-            Application latest = applicationMapper.selectById(applicationId);
-            if (!isUploadOpen(latest, applicantId)) {
-                log.warn("跳过语音上传成功更新，因为应用状态已更改, applicationId: {}", applicationId);
-                return;
-            }
-            latest.setStatus(ApplicationStatusEnum.PENDING.getCode());
-            latest.setVoiceStatus(VoiceStatusEnum.READY.getCode());
-            latest.setVoiceUploadError(null);
-            latest.setUpdatedAt(LocalDateTime.now());
-            applicationMapper.updateById(latest);
-            eventPublisher.publishEvent(new ApplicationSubmittedEvent(
-                    latest.getId(), latest.getApplicantId(), latest.getApproverId(), latest.getTitle(), false));
-        } catch (Exception e) {
-            Application latest = applicationMapper.selectById(applicationId);
-            if (isUploadOpen(latest, applicantId)) {
-                latest.setStatus(ApplicationStatusEnum.DRAFT.getCode());
-                latest.setVoiceStatus(VoiceStatusEnum.FAILED.getCode());
-                latest.setVoiceUploadError(uploadErrorMessage(e));
-                latest.setUpdatedAt(LocalDateTime.now());
-                applicationMapper.updateById(latest);
-            }
-            log.error("处理语音应用音频失败, applicationId: {}", applicationId, e);
+        relationService.requireActiveRelation(job.applicant(), draft.getApproverId());
+        applicationAttachmentService.uploadApplicationAttachment(job.id(), job.bytes(), job.name(), job.type(), job.bytes().length);
+        if (applicationMapper.finishUpload(job.id(), job.attempt()) != 1) {
+            throw BusinessException.conflict("语音草稿状态已改变");
         }
+        operationLogService.record(job.id(), job.applicant(), OperationTypeEnum.MODIFY,
+                ApplicationStatusEnum.DRAFT.getCode(), ApplicationStatusEnum.PENDING.getCode(), "语音上传完成，提交审批");
+        eventPublisher.publishEvent(new ApplicationSubmittedEvent(job.id(), job.applicant(), draft.getApproverId(), draft.getTitle(), false));
     }
 
     /**
@@ -207,9 +192,7 @@ public class VoiceApplicationProcessor {
             throw BusinessException.badRequest("未能识别出语音内容，请重试");
         }
 
-        application.setVoiceTranscript(transcript);
-        application.setUpdatedAt(LocalDateTime.now());
-        applicationMapper.updateById(application);
+        applicationMapper.updateTranscript(application.getId(), transcript);
         return transcript;
     }
 
@@ -236,21 +219,6 @@ public class VoiceApplicationProcessor {
         if (maxFileSize != null && maxFileSize > 0 && audio.getSize() > maxFileSize) {
             throw BusinessException.badRequest("语音文件大小超过限制");
         }
-    }
-
-    private Application requireApplication(Long applicationId) {
-        Application application = applicationMapper.selectById(applicationId);
-        if (application == null) {
-            throw BusinessException.notFound("申请单不存在");
-        }
-        return application;
-    }
-
-    private boolean isUploadOpen(Application application, Long applicantId) {
-        return application != null
-                && application.getApplicantId().equals(applicantId)
-                && ApplicationStatusEnum.DRAFT.is(application.getStatus())
-                && VoiceStatusEnum.UPLOADING.is(application.getVoiceStatus());
     }
 
     /**

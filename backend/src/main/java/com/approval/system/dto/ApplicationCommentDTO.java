@@ -19,6 +19,7 @@ public class ApplicationCommentDTO {
     private String userName;
     private String userAvatar;
     private String content;
+    private boolean deleted;
     private Long parentId;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;

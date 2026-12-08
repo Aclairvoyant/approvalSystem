@@ -195,7 +195,7 @@ const showResultDialog = ref(false)
 const showTaskDialog = ref(false)
 const showTaskConfig = ref(false)
 const loadError = ref('')
-const taskAction = ref<'complete' | 'abandon' | null>(null)
+const taskAction = computed(() => gameStore.taskAction)
 const selectedPositions = ref<number[]>([...DEFAULT_TASK_POSITIONS])
 
 const gameId = Number(route.params.id)
@@ -244,7 +244,6 @@ watch(() => gameStore.currentGame?.gameStatus, (status, previous) => {
 })
 
 watch(() => gameStore.triggeredTask, (task) => {
-  taskAction.value = null
   showTaskDialog.value = !!task
 })
 
@@ -254,10 +253,12 @@ watch(showTaskConfig, (visible) => {
   }
 })
 
+let roomActive = true
 async function initGame() {
   try {
     await gameStore.enterGameRoom(gameId)
   } catch (error: any) {
+    if (!roomActive) return
     loadError.value = error.message || '加载对局失败'
     showFailToast(loadError.value)
     router.replace('/mobile/game')
@@ -331,13 +332,13 @@ function handlePieceClick(player: number, pieceIndex: number) {
 function handleCompleteTask() {
   const task = gameStore.triggeredTask
   if (!task || !gameStore.isTaskExecutor) return
-  if (gameStore.completeTask(task.recordId)) taskAction.value = 'complete'
+  gameStore.completeTask(task.recordId)
 }
 
 function handleAbandonTask() {
   const task = gameStore.triggeredTask
   if (!task || !gameStore.isTaskExecutor) return
-  if (gameStore.abandonTask(task.recordId)) taskAction.value = 'abandon'
+  gameStore.abandonTask(task.recordId)
 }
 
 function togglePosition(pos: number) {
@@ -370,6 +371,7 @@ async function saveTaskPositions() {
 onMounted(initGame)
 
 onUnmounted(() => {
+  roomActive = false
   gameStore.leaveGameRoom()
 })
 </script>

@@ -153,7 +153,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Message } from '@arco-design/web-vue'
 import { IconRefresh } from '@arco-design/web-vue/es/icon'
@@ -180,6 +180,8 @@ const detailVisible = ref(false)
 const currentApplication = ref<Application | null>(null)
 const timeline = ref<OperationLogDTO[]>([])
 const timelineLoading = ref(false)
+let listRequest = 0
+let detailRequest = 0
 
 const decisionVisible = ref(false)
 const decision = ref<'approve' | 'reject'>('approve')
@@ -198,6 +200,7 @@ const columns = [
 const personName = (name: string | undefined, id: number): string => name || `用户 #${id}`
 
 const fetchApplications = async (): Promise<void> => {
+  const request = ++listRequest
   loading.value = true
   try {
     const page = await adminAPI.getAllApplications({
@@ -205,6 +208,7 @@ const fetchApplications = async (): Promise<void> => {
       pageSize: pagination.value.pageSize,
       status: statusFilter.value,
     })
+    if (request !== listRequest) return
     applications.value = page.records || []
     pagination.value.total = page.total || 0
 
@@ -214,30 +218,37 @@ const fetchApplications = async (): Promise<void> => {
       await fetchApplications()
     }
   } catch (error: any) {
-    Message.error(error.message || '获取申请列表失败')
+    if (request === listRequest) Message.error(error.message || '获取申请列表失败')
   } finally {
-    loading.value = false
+    if (request === listRequest) loading.value = false
   }
 }
 
 const handlePageChange = (page: number): void => {
   pagination.value.current = page
+  applications.value = []
   fetchApplications()
 }
 
 const viewDetail = async (record: Application): Promise<void> => {
+  const request = ++detailRequest
   currentApplication.value = record
   detailVisible.value = true
   timeline.value = []
   timelineLoading.value = true
   try {
-    timeline.value = await logAPI.getApplicationTimeline(record.id) || []
+    const logs = await logAPI.getApplicationTimeline(record.id)
+    if (request === detailRequest) timeline.value = logs || []
   } catch (error: any) {
-    Message.error(error.message || '处理记录加载失败')
+    if (request === detailRequest) Message.error(error.message || '处理记录加载失败')
   } finally {
-    timelineLoading.value = false
+    if (request === detailRequest) timelineLoading.value = false
   }
 }
+
+watch(detailVisible, (visible) => {
+  if (!visible) ++detailRequest
+}, { flush: 'sync' })
 
 const openDecision = (record: Application, type: 'approve' | 'reject'): void => {
   currentApplication.value = record
@@ -271,10 +282,16 @@ watch(statusFilter, (value) => {
     return
   }
   pagination.value.current = 1
+  pagination.value.total = 0
+  applications.value = []
   fetchApplications()
 })
 
 onMounted(fetchApplications)
+onBeforeUnmount(() => {
+  ++listRequest
+  ++detailRequest
+})
 </script>
 
 <style scoped>

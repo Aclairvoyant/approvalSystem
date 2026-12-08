@@ -57,7 +57,12 @@ public class DailyItemServiceImpl extends ServiceImpl<DailyItemMapper, DailyItem
         existing.setItemType(defaultNumber(item.getItemType(), existing.getItemType()));
         existing.setPriority(defaultNumber(item.getPriority(), existing.getPriority()));
         existing.setTargetDate(item.getTargetDate());
-        existing.setPartnerId(resolvePartnerId(userId, item.getPartnerId()));
+        if (item.getPartnerId() != null && !item.getPartnerId().equals(existing.getPartnerId())) {
+            if (!userId.equals(existing.getCreatorId())) {
+                throw BusinessException.forbidden("只有创建者可以变更共享对象");
+            }
+            existing.setPartnerId(resolvePartnerId(existing.getCreatorId(), item.getPartnerId()));
+        }
         existing.setUpdatedAt(LocalDateTime.now());
         this.updateById(existing);
         return existing;
@@ -156,7 +161,7 @@ public class DailyItemServiceImpl extends ServiceImpl<DailyItemMapper, DailyItem
 
     private DailyItem getVisibleItem(Long userId, Long itemId) {
         QueryWrapper<DailyItem> queryWrapper = visibleQuery(userId);
-        queryWrapper.eq("id", itemId);
+        queryWrapper.eq("id", itemId).last("FOR UPDATE");
         DailyItem item = this.getOne(queryWrapper);
         if (item == null) {
             throw BusinessException.notFound("事项不存在或无权访问");

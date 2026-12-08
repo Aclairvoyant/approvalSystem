@@ -222,6 +222,8 @@ export interface VoiceModelSettingsResponse {
   chatAuthScheme?: string
   chatApiKeyHeader?: string
   chatModel?: string
+  /** 文本模型接入格式：openai_chat（Chat Completions）或 openai_responses（Responses API） */
+  chatFormat?: string
   chatApiKeyConfigured?: boolean
   chatApiKeyMasked?: string
   baseUrl?: string
@@ -244,10 +246,21 @@ export interface VoiceModelSettingsUpdateRequest {
   chatApiKeyHeader?: string
   chatApiKey?: string
   chatModel?: string
+  chatFormat?: string
   baseUrl?: string
   authScheme?: string
   apiKeyHeader?: string
   apiKey?: string
+}
+
+export interface VoiceModelTestResult {
+  success?: boolean
+  target?: 'asr' | 'chat' | string
+  format?: string
+  model?: string
+  latencyMs?: number
+  message?: string
+  reply?: string
 }
 
 // 认证相关 API
@@ -472,6 +485,13 @@ export const adminAPI = {
   updateVoiceSettings(data: VoiceModelSettingsUpdateRequest) {
     return http.put<VoiceModelSettingsResponse>('/admin/settings/voice', data)
   },
+  // 用表单里的配置测试连接，不保存；Key 留空时后端用已保存的 Key
+  testVoiceSettings(target: 'asr' | 'chat', data: VoiceModelSettingsUpdateRequest) {
+    return http.post<VoiceModelTestResult>('/admin/settings/voice/test', data, {
+      params: { target },
+      timeout: VOICE_TIMEOUT
+    })
+  },
   getMimoConfig() {
     return http.get<MimoConfigResponse>('/admin/mimo/config')
   },
@@ -497,7 +517,8 @@ export interface Notification {
 export interface ApplicationComment {
   id: number
   applicationId: number
-  userId: number
+  userId: number | null
+  deleted?: boolean
   userName: string
   userAvatar?: string
   content: string

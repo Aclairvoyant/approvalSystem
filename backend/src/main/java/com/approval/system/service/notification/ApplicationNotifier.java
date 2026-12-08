@@ -5,10 +5,9 @@ import com.approval.system.common.enums.NotifyTypeEnum;
 import com.approval.system.common.exception.BusinessException;
 import com.approval.system.entity.Application;
 import com.approval.system.entity.User;
+import com.approval.system.entity.Notification;
 import com.approval.system.mapper.UserMapper;
-import com.approval.system.service.IEmailService;
 import com.approval.system.service.INotificationService;
-import com.approval.system.service.IVoiceNotificationService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Async;
@@ -35,13 +34,7 @@ public class ApplicationNotifier {
     private UserMapper userMapper;
 
     @Autowired
-    private IEmailService emailService;
-
-    @Autowired
     private INotificationService notificationService;
-
-    @Autowired
-    private IVoiceNotificationService voiceNotificationService;
 
     /**
      * 新的待审批申请：按需给审批人打语音电话，并发送邮件。
@@ -154,18 +147,11 @@ public class ApplicationNotifier {
     }
 
     private boolean callApprover(Long applicationId, Long approverId, String phone, String applicantName, String title) {
-        boolean success = voiceNotificationService.notifyApproverNewApplication(phone, applicantName, title);
-        notificationService.createSentNotification(
-                applicationId,
-                approverId,
-                NotifyTypeEnum.SMS.getCode(), // 语音通知按短信类记录
-                NEW_APPLICATION_TITLE,
-                newApplicationContent(applicantName, title),
-                phone,
-                null,
-                success
-        );
-        return success;
+        Notification n = Notification.builder().applicationId(applicationId).notifyUserId(approverId)
+                .notifyType(NotifyTypeEnum.VOICE.getCode()).notifyTitle(NEW_APPLICATION_TITLE)
+                .notifyContent(newApplicationContent(applicantName, title)).phone(phone).build();
+        return notificationService.deliverApplicationNotification(n, new ApplicationDelivery(
+                ApplicationDelivery.Kind.SUBMITTED, applicantName, null, title, null));
     }
 
     private void sendSubmittedEmail(ApplicationSubmittedEvent event) {
@@ -179,18 +165,11 @@ public class ApplicationNotifier {
         }
 
         String applicantName = displayName(userMapper.selectById(event.applicantId()), "用户");
-        boolean success = emailService.sendApplicationNotification(
-                approver.getEmail(), applicantName, event.title(), event.applicationId());
-        notificationService.createSentNotification(
-                event.applicationId(),
-                event.approverId(),
-                NotifyTypeEnum.EMAIL.getCode(),
-                NEW_APPLICATION_TITLE,
-                newApplicationContent(applicantName, event.title()),
-                null,
-                approver.getEmail(),
-                success
-        );
+        Notification n = Notification.builder().applicationId(event.applicationId()).notifyUserId(event.approverId())
+                .notifyType(NotifyTypeEnum.EMAIL.getCode()).notifyTitle(NEW_APPLICATION_TITLE)
+                .notifyContent(newApplicationContent(applicantName, event.title())).email(approver.getEmail()).build();
+        boolean success = notificationService.deliverApplicationNotification(n, new ApplicationDelivery(
+                ApplicationDelivery.Kind.SUBMITTED, applicantName, null, event.title(), null));
         if (success) {
             log.info("邮件通知发送成功，邮箱: {}", approver.getEmail());
         } else {
@@ -208,22 +187,12 @@ public class ApplicationNotifier {
 
         String applicantName = displayName(applicant, "用户");
         String approverName = displayName(userMapper.selectById(event.operatorId()), "审批人");
-        boolean success = event.approved()
-                ? emailService.sendApprovalNotification(applicant.getEmail(), applicantName, approverName,
-                        event.title(), event.detail(), event.applicationId())
-                : emailService.sendRejectionNotification(applicant.getEmail(), applicantName, approverName,
-                        event.title(), event.detail(), event.applicationId());
-
-        notificationService.createSentNotification(
-                event.applicationId(),
-                event.applicantId(),
-                NotifyTypeEnum.EMAIL.getCode(),
-                "申请已" + action + " - " + event.title(),
-                "您提交的申请已被" + action,
-                null,
-                applicant.getEmail(),
-                success
-        );
+        Notification n = Notification.builder().applicationId(event.applicationId()).notifyUserId(event.applicantId())
+                .notifyType(NotifyTypeEnum.EMAIL.getCode()).notifyTitle("申请已" + action + " - " + event.title())
+                .notifyContent("您提交的申请已被" + action).email(applicant.getEmail()).build();
+        boolean success = notificationService.deliverApplicationNotification(n, new ApplicationDelivery(
+                event.approved() ? ApplicationDelivery.Kind.APPROVED : ApplicationDelivery.Kind.REJECTED,
+                applicantName, approverName, event.title(), event.detail()));
         if (success) {
             log.info("{}通知邮件发送成功，applicationId: {}, 邮箱: {}", action, event.applicationId(), applicant.getEmail());
         } else {

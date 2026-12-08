@@ -1,7 +1,6 @@
 package com.approval.system.service.impl;
 
 import com.alibaba.fastjson2.JSON;
-import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.approval.system.common.exception.BusinessException;
 import com.approval.system.config.MiMoConfig;
@@ -9,25 +8,23 @@ import com.approval.system.dto.EffectiveVoiceModelSettings;
 import com.approval.system.dto.VoiceParseResult;
 import com.approval.system.service.ISystemSettingService;
 import com.approval.system.service.IVoiceApplicationService;
+import com.approval.system.service.ai.AiEndpoint;
+import com.approval.system.service.ai.AiModelClient;
+import com.approval.system.service.ai.ChatApiFormat;
+import com.approval.system.service.ai.ChatPrompt;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.*;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
-import org.springframework.web.client.RestTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
-import java.util.Base64;
-import java.util.Locale;
 
 /**
- * 语音填写申请服务实现。
- * <p>
- * 调用小米 MiMo（OpenAI 兼容接口，鉴权头为 {@code api-key}）完成两段处理：
+ * 语音填写申请服务实现，分两段调用后台配置的模型（{@link AiModelClient}）：
  * <ol>
- *     <li>{@code mimo-v2.5-asr} 把音频转写为文字</li>
- *     <li>{@code mimo-v2.5} 把转写文字抽取为申请字段 JSON</li>
+ *     <li>语音识别模型把音频转写为文字（Chat Completions 音频输入，MiMo ASR）</li>
+ *     <li>文本模型把转写文字抽取为申请字段 JSON，接入格式由后台配置决定（Chat Completions / Responses API）</li>
  * </ol>
  */
 @Slf4j
@@ -41,7 +38,7 @@ public class VoiceApplicationServiceImpl implements IVoiceApplicationService {
     private ISystemSettingService systemSettingService;
 
     @Autowired
-    private RestTemplate restTemplate;
+    private AiModelClient aiModelClient;
 
     /** 抽取字段用的系统提示词 */
     private static final String EXTRACT_SYSTEM_PROMPT =
@@ -76,7 +73,7 @@ public class VoiceApplicationServiceImpl implements IVoiceApplicationService {
     }
 
     /**
-     * 调用 mimo-v2.5-asr 把音频转写为文字。
+     * 调用语音识别模型把音频转写为文字。
      */
     @Override
     public String transcribe(byte[] audioBytes, String contentType, String filename, String language) {
@@ -84,39 +81,8 @@ public class VoiceApplicationServiceImpl implements IVoiceApplicationService {
         if (audioBytes == null || audioBytes.length == 0) {
             throw BusinessException.badRequest("音频内容为空");
         }
-
-        String mime = resolveAudioMime(contentType, filename);
-        String base64 = Base64.getEncoder().encodeToString(audioBytes);
-        String dataUrl = "data:" + mime + ";base64," + base64;
-
-        JSONObject inputAudio = new JSONObject();
-        inputAudio.put("data", dataUrl);
-        JSONObject audioPart = new JSONObject();
-        audioPart.put("type", "input_audio");
-        audioPart.put("input_audio", inputAudio);
-
-        JSONArray content = new JSONArray();
-        content.add(audioPart);
-        JSONObject message = new JSONObject();
-        message.put("role", "user");
-        message.put("content", content);
-
-        JSONObject body = new JSONObject();
-        body.put("model", settings.getAsrModel());
-        body.put("messages", new JSONArray().fluentAdd(message));
-        JSONObject asrOptions = new JSONObject();
-        asrOptions.put("language", StringUtils.hasText(language) ? language : "zh");
-        body.put("asr_options", asrOptions);
-
-        String responseText = postChatCompletion(
-                body,
-                "语音识别",
-                settings.getAsrBaseUrl(),
-                settings.getAsrAuthScheme(),
-                settings.getAsrApiKeyHeader(),
-                settings.getAsrApiKey()
-        );
-        return extractMessageContent(responseText);
+        return aiModelClient.transcribe(AiEndpoint.asrOf(settings), audioBytes,
+                resolveAudioMime(contentType, filename), language, "语音识别");
     }
 
     private EffectiveVoiceModelSettings validateAsrConfig() {
@@ -124,7 +90,7 @@ public class VoiceApplicationServiceImpl implements IVoiceApplicationService {
         if (settings.getEnabled() == null || !settings.getEnabled()) {
             throw new BusinessException(BusinessException.SERVICE_UNAVAILABLE, "语音转文字功能未启用");
         }
-        if (!isConfiguredApiKey(settings.getAsrApiKey())) {
+        if (!AiEndpoint.asrOf(settings).hasUsableApiKey()) {
             throw new BusinessException(BusinessException.SERVICE_UNAVAILABLE, "语音识别 API Key 未配置，请联系管理员");
         }
         if (!StringUtils.hasText(settings.getAsrBaseUrl())) {
@@ -138,7 +104,7 @@ public class VoiceApplicationServiceImpl implements IVoiceApplicationService {
         if (settings.getEnabled() == null || !settings.getEnabled()) {
             throw new BusinessException(BusinessException.SERVICE_UNAVAILABLE, "语音转文字功能未启用");
         }
-        if (!isConfiguredApiKey(settings.getChatApiKey())) {
+        if (!AiEndpoint.chatOf(settings).hasUsableApiKey()) {
             throw new BusinessException(BusinessException.SERVICE_UNAVAILABLE, "语音大模型 API Key 未配置，请联系管理员");
         }
         if (!StringUtils.hasText(settings.getChatBaseUrl())) {
@@ -173,119 +139,16 @@ public class VoiceApplicationServiceImpl implements IVoiceApplicationService {
     }
 
     /**
-     * 调用 mimo-v2.5 从转写文字中抽取申请字段。
+     * 调用文本模型从转写文字中抽取申请字段；模型没有返回内容时降级为把转写原文放进描述。
      */
     private VoiceParseResult extractFields(String transcript) {
         EffectiveVoiceModelSettings settings = validateChatConfig();
-        JSONObject systemMsg = new JSONObject();
-        systemMsg.put("role", "system");
-        systemMsg.put("content", EXTRACT_SYSTEM_PROMPT);
-        JSONObject userMsg = new JSONObject();
-        userMsg.put("role", "user");
-        userMsg.put("content", transcript);
-
-        JSONObject body = new JSONObject();
-        body.put("model", settings.getChatModel());
-        body.put("messages", new JSONArray().fluentAdd(systemMsg).fluentAdd(userMsg));
-        body.put("temperature", 0.2);
-
-        String responseText = postChatCompletion(
-                body,
-                "字段抽取",
-                settings.getChatBaseUrl(),
-                settings.getChatAuthScheme(),
-                settings.getChatApiKeyHeader(),
-                settings.getChatApiKey()
-        );
-        String content = extractMessageContent(responseText);
+        String content = aiModelClient.chat(
+                ChatApiFormat.fromCodeOrDefault(settings.getChatFormat()),
+                AiEndpoint.chatOf(settings),
+                new ChatPrompt(EXTRACT_SYSTEM_PROMPT, transcript, 0.2),
+                "字段抽取");
         return parseExtractedJson(content, transcript);
-    }
-
-    /**
-     * 发送 chat/completions 请求，返回响应体字符串。
-     */
-    private String postChatCompletion(
-            JSONObject body,
-            String stage,
-            String baseUrl,
-            String authScheme,
-            String apiKeyHeader,
-            String apiKey) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        applyAuthHeaders(headers, authScheme, apiKeyHeader, apiKey);
-
-        HttpEntity<String> request = new HttpEntity<>(body.toJSONString(), headers);
-        String url = buildChatCompletionsUrl(baseUrl);
-
-        try {
-            ResponseEntity<String> response = restTemplate.postForEntity(url, request, String.class);
-            if (response.getStatusCode() != HttpStatus.OK) {
-                log.error("MiMo {} 请求失败，状态码: {}", stage, response.getStatusCode());
-                throw new BusinessException(BusinessException.SERVICE_UNAVAILABLE, "MiMo " + stage + "请求失败");
-            }
-            return response.getBody();
-        } catch (BusinessException e) {
-            throw e;
-        } catch (Exception e) {
-            // 原始异常可能带有内部地址等细节，只写日志，不返回给前端
-            log.error("MiMo {} 调用异常", stage, e);
-            throw new BusinessException(BusinessException.SERVICE_UNAVAILABLE, "MiMo " + stage + "服务调用失败，请稍后重试", e);
-        }
-    }
-
-    private void applyAuthHeaders(HttpHeaders headers, String authScheme, String apiKeyHeader, String apiKey) {
-        if ("bearer".equalsIgnoreCase(authScheme)) {
-            headers.set(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey);
-            return;
-        }
-
-        String headerName = StringUtils.hasText(apiKeyHeader) ? apiKeyHeader : "api-key";
-        headers.set(headerName, apiKey);
-    }
-
-    private String buildChatCompletionsUrl(String baseUrl) {
-        String normalized = baseUrl.trim();
-        while (normalized.endsWith("/")) {
-            normalized = normalized.substring(0, normalized.length() - 1);
-        }
-        return normalized + "/chat/completions";
-    }
-
-    private boolean isConfiguredApiKey(String apiKey) {
-        if (!StringUtils.hasText(apiKey)) {
-            return false;
-        }
-        String normalized = apiKey.trim().toLowerCase(Locale.ROOT);
-        return !normalized.startsWith("your-")
-                && !normalized.startsWith("replace-with-")
-                && !normalized.contains("your_")
-                && !normalized.contains("请替换");
-    }
-
-    /**
-     * 从 OpenAI 兼容响应中取出 choices[0].message.content。
-     */
-    private String extractMessageContent(String responseBody) {
-        if (!StringUtils.hasText(responseBody)) {
-            return null;
-        }
-        try {
-            JSONObject json = JSON.parseObject(responseBody);
-            JSONArray choices = json.getJSONArray("choices");
-            if (choices == null || choices.isEmpty()) {
-                log.warn("MiMo 响应缺少 choices: {}", responseBody);
-                return null;
-            }
-            JSONObject message = choices.getJSONObject(0).getJSONObject("message");
-            if (message == null) {
-                return null;
-            }
-            return message.getString("content");
-        } catch (Exception e) {
-            log.error("解析 MiMo 响应失败: {}", responseBody, e);
-            return null;
-        }
     }
 
     /**
